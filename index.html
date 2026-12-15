@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://api.transitous.org https://photon.komoot.io https://routing.openstreetmap.de; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin"><link rel="icon" href="data:,"><title>Routempo · İstanbul</title>
+<link rel="stylesheet" href="leaflet.css"><link rel="stylesheet" href="style.css">
+<script defer src="leaflet.js"></script><script type="module" src="app.js"></script></head>
+<body>
+<header><svg viewBox="0 0 40 40" width="38" aria-hidden="true"><rect width="40" height="40" rx="13" fill="#134d40"/><path d="M9 28 20 12l-1 14L31 10" stroke="#dbfa77" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><b>Routempo</b><span>İstanbul</span><button id="lang">EN</button></header>
+<main>
+<section id="map" aria-label="Harita"></section>
+<article>
+<h1 data-en="Plan your departure">Çıkışını planla</h1>
+<div class="pair">
+<div class="place"><label for="a" data-en="From">Nereden</label><input id="a" maxlength="180" placeholder="Kadıköy" autocomplete="off"><button data-search="a">⌕</button><div id="alist"></div></div>
+<div class="place"><label for="b" data-en="To">Nereye</label><input id="b" maxlength="180" placeholder="Levent" autocomplete="off"><button data-search="b">⌕</button><div id="blist"></div></div>
+<button id="swap">⇅</button></div>
+<div class="actions"><button id="geo" data-en="Use my location">Konumumu kullan</button><button id="pin" data-en="Pick on map">Haritadan seç</button></div>
+<div class="times"><label><span data-en="Date">Tarih</span><input type="date" id="date"></label><label><span data-en="Earliest">En erken</span><input type="time" id="start"></label><label><span data-en="Latest">En geç</span><input type="time" id="end"></label></div>
+<small id="zone"></small>
+<div id="modes"></div>
+<div class="actions"><label><span data-en="Arrive from">En erken varış</span><input type="time" id="lo"></label><label><span data-en="Arrive by">En geç varış</span><input type="time" id="hi"></label></div>
+<details open><summary data-en="Transit filters">Toplu taşıma filtreleri</summary>
+<div class="actions"><label><span data-en="Max. vehicles">En çok araç</span><input id="changes" type="number" min="1" max="20" placeholder="—"></label><label><span data-en="Max. walk (min)">En çok yürüyüş (dk)</span><input id="walk" type="number" min="0" max="300" placeholder="—"></label></div>
+<p data-en="Individual lines, taxi and accessibility filters unavailable.">Tek tek hat seçimi, taksi ve erişilebilirlik filtreleri desteklenmiyor.</p></details>
+<button id="go" data-en="Compare routes →">Rotaları karşılaştır →</button>
+<div id="status" role="status"></div>
+<div id="results"></div>
+<p data-en="Transitous schedules may omit services. OSRM road times exclude traffic and ferry waits. Check before you go.">Transitous tarifelerinde eksik seferler olabilir. OSRM yol sürelerine trafik ve vapur beklemesi dahil değil. Çıkmadan önce kontrol et.</p>
+<footer><a href="policy.html" data-en="Privacy & terms">Gizlilik ve koşullar</a> · <a href="https://transitous.org/sources/">Transitous</a> · <a href="https://www.openstreetmap.org/fixthemap" data-en="Fix the map">Haritayı düzelt</a> · <a href="https://github.com/beydah/routempo/issues" data-en="Contact">İletişim</a></footer>
+</article></main></body></html>

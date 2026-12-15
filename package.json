@@ -1,0 +1,14 @@
+{
+  "name": "routempo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "start": "python -m http.server 3190 --directory dist --bind 127.0.0.1",
+    "build": "node build.js"
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4"
+  }
+}
