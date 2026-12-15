@@ -1,3 +1,4 @@
+import {demand} from './demand.js'
 import {historicalSpeed} from './history.js'
 import {search,road} from './road.js'
 import {transit} from './transit.js'
@@ -12,7 +13,9 @@ const keys=Object.keys(modes)
 function storage(key,value){
  try{if(value!==undefined)localStorage.setItem('nzc.'+key,JSON.stringify(value));return JSON.parse(localStorage.getItem('nzc.'+key))}catch{return null}
 }
-const prefs=storage('prefs')
+const params=new URLSearchParams(location.hash.slice(1))
+const saved=storage('prefs')
+const prefs=params.has('from')?{...Object.fromEntries(params),modes:keys.filter(k=>params.get('via')?.split(',').includes(k))}:saved
 for(const id of ['lo','hi','walk','changes'])$(id).value=prefs?.[id]||''
 for(const mode of keys){
  const label=node('label',$('modes'),'')
@@ -43,6 +46,7 @@ function draw(){
  }
 }
 function choose(id,p){
+ clearNote()
  reset();lookups[id]?.abort();points[id]=p;$(id).value=p?.name||'';$(id+'list').replaceChildren();draw()
  if(points.a&&points.b)map.fitBounds([points.a,points.b],{padding:[32,32],maxZoom:16})
  else if(p)map.setView(p,15)
@@ -57,6 +61,10 @@ const cap=(kind,limit)=>{
 const quota=t('Tarayıcı kullanım sınırı doldu veya yerel depolama kapalı.','Browser usage limit reached or local storage disabled.')
 async function find(id){
  const box=$(id+'list'), q=$(id).value.trim()
+ if(/^\d{2}\.\d+,\s*\d{2}\.\d+$/.test(q)){
+  const [lat,lon]=q.split(',').map(Number)
+  if(lat>=40.75&&lat<=41.62&&lon>=27.95&&lon<=29.98){pin(id,lat,lon);return}
+ }
  if(q.length<2){$(id).focus();return}
  lookups[id]?.abort()
  const req=lookups[id]=new AbortController()
@@ -92,6 +100,47 @@ $('pin').onclick=()=>{
 }
 map.on('click',e=>{if(picking){pin(picking,e.latlng.lat,e.latlng.lng);$('pin').click()}})
 document.querySelectorAll('input:not(#a):not(#b)').forEach(el=>el.onchange=reset)
+const config=['start','end','lo','hi','changes','walk']
+function busyness(parent,line,time){
+ const rank=demand(line,time)
+ if(rank==null)return
+ const n=node('small',parent,line+' · '+t('Hat içi talep sırası ','Relative line demand ')+rank+'/100 · '+t('1–18 Ekim 2024, doluluk değil. ','Oct 1–18 2024, not occupancy. '))
+ node('a',n,'İBB').href='https://data.ibb.gov.tr/dataset/hourly-public-transport-data-set'
+ node('a',n,t(' · Lisans',' · License')).href='https://data.ibb.gov.tr/license'
+}
+const curated=$('note')
+function clearNote(){curated.hidden=true;curated.replaceChildren()}
+document.querySelectorAll('input').forEach(n=>n.addEventListener('input',clearNote))
+for(const id of ['swap','geo','pin'])$(id).addEventListener('click',clearNote)
+$('now').onclick=()=>{
+ clearNote()
+ const next=(Math.ceil(Date.now()/minute)+1)*minute
+ $('date').value=day(next);$('start').value=clock(next);$('end').value=clock(next+60*minute)
+ $('lo').value='';$('hi').value='';reset()
+}
+$('bookmark').onclick=async()=>{
+ if(!points.a||!points.b)return msg(t('İki nokta seç.','Choose two points.'))
+ if(!confirm(t('Bağlantı seçilen koordinatları ve saatleri içerir. Yalnız güvendiğin kişilerle paylaş.','This link contains coordinates and times. Only share it with people you trust.')))return
+ const pair=p=>p.lat.toFixed(6)+','+p.lon.toFixed(6)
+ const hash=new URLSearchParams({from:pair(points.a),to:pair(points.b),via:keys.filter(k=>$(k).checked).join(',')})
+ for(const id of config)hash.set(id,$(id).value)
+ try{await navigator.clipboard.writeText(location.href.split('#')[0]+'#'+hash);msg(t('Kopyalandı.','Copied.'))}
+ catch{msg(t('Kopyalanamadı.','Copy failed.'))}
+}
+for(const [id,k] of [['a','from'],['b','to']]){
+ const [lat,lon]=(params.get(k)||'').split(',').map(Number)
+ if(lat>=40.75&&lat<=41.62&&lon>=27.95&&lon<=29.98)pin(id,lat,lon)
+}
+if(points.a&&points.b&&params.get('day')===$('date').value&&params.has('note')){
+ curated.hidden=false
+ node('b',curated,t('Bağlantıdaki kişisel not · Canlı değil','Shared trip note · Not live'))
+ node('p',curated,params.get('note').slice(0,360))
+ for(const item of (params.get('legs')||'').split(',').slice(0,3)){
+  const [line,at]=item.split('@')
+  if(/^\d{2}:\d{2}$/.test(at))busyness(curated,line,Date.parse(params.get('day')+'T'+at+':00+03:00'))
+ }
+ navigate(curated,'transit')
+}
 const min=ms=>Math.round(ms/minute)+t(' dk',' min'),duration=r=>r.arrive-r.depart
 function navigate(parent,mode){
  const coord=p=>p.lat+','+p.lon
@@ -122,7 +171,10 @@ function render(rows,start,missing){
    map.fitBounds(path.getBounds(),{padding:[24,24]})
    detail.replaceChildren()
    node('b',detail,r.detail||modes[r.mode])
-   if(r.stops)for(const l of r.stops)node('p',detail,clock(l.time)+' · '+l.line+' · '+l.from+' → '+l.to)
+   if(r.stops)for(const l of r.stops){
+    node('p',detail,clock(l.time)+' · '+l.line+' · '+l.from+' → '+l.to)
+    busyness(detail,l.line,l.time)
+   }
    if(r.mode==='transit')node('small',detail,t('Durak doluluğu bilinmiyor.','Stop crowding unknown.'))
    if(r.mode==='transit')node('p',detail,r.transfers+t(' aktarma',' transfers')+' · '+r.walk+t(' dk yürüyüş',' min walking')+' · '+r.wait+t(' dk bekleme',' min waiting'))
    else node('p',detail,r.km.toFixed(1)+' km · '+t('Trafiksiz tahmin. Vapur beklemesi hariç.','No traffic model. Ferry waits excluded.'))
@@ -160,7 +212,10 @@ function render(rows,start,missing){
   }
   select(best.balanced)
  }
- for(const m of missing)navigate(root,m)
+ for(const m of missing){
+   if(m==='transit')node('p',root,t('Tarife kapsamı eksik olabilir. Google Maps’te varış saatini seçip doğrula.','Schedules may be missing. Check arrival time in Google Maps.'))
+   navigate(root,m)
+ }
 }
 $('go').onclick=async()=>{
  if(active){reset();return}
@@ -199,7 +254,7 @@ $('go').onclick=async()=>{
    rows.push(...valid)
   }catch(e){
    missing.push(mode)
-   warnings.push(modes[mode]+' · '+(e.message==='quota'||e.message.includes('429')?quota:e.message==='empty'?t('Uygun rota bulunamadı.','No matching route.'):t('Servise ulaşılamadı.','Provider unavailable.')))
+   warnings.push(modes[mode]+' · '+(e.message==='quota'||e.message.includes('429')?quota:e.message==='empty'?t('Bu sağlayıcıda eşleşme yok.','No matching route from this provider.'):t('Servise ulaşılamadı.','Provider unavailable.')))
   }
   if(active===ctrl){done++;progress();render(rows,start,missing)}
  }))

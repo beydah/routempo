@@ -2,7 +2,7 @@
 
 Find a better time to leave. Compare scheduled public transport with road routes in Istanbul, without signing in.
 
-[Open planner](https://beydah.github.io/routempo/) · [Türkçe](#türkçe)
+[Open planner](https://routempo.beydahsaglam.com/) · [Türkçe](#türkçe)
 
 ![Planner with a route across Istanbul](preview.png)
 
@@ -17,6 +17,9 @@ Photon resolves addresses. Transitous provides timetable options where available
 [Transitous sources](https://transitous.org/sources/) · [OSM contributors](https://www.openstreetmap.org/copyright) · [FOSSGIS policy](https://routing.openstreetmap.de/about.html) · [İBB data](https://data.ibb.gov.tr/dataset/hourly-traffic-density-data-set) · [İBB license](https://data.ibb.gov.tr/license)
 
 Use only at low volume and non-commercially with these endpoints. Browser counters are local, not a shared quota. Coordinate with providers before scaling. MIT applies to our code only. Leaflet is BSD licensed. Historical context uses 12 sampled cells from February 2024 through January 2025, not live vehicle load. Regenerate with Python requests and build-history.py.
+
+### Interpreting demand
+[İBB validations](https://data.ibb.gov.tr/dataset/hourly-public-transport-data-set), 1–18 October 2024. Weekday median boardings by line and hour are ranked against other hours on that same line, with at least three observed days per hour. A high rank suggests more boardings than usual for the line. It cannot establish vehicle capacity, stop-level load, direction, delays or likelihood of boarding. Use build-demand.py to reproduce.
 
 ### Türkçe
 İki noktayı arayıp listeden seçin. Kalkış aralığı ve isteğe bağlı varış saatlerini girin. Saatler İstanbul yerel saatidir. Toplu taşıma kapsamı eksik olabilir. Araç sayısı ve yürüyüş sınırı yalnızca toplu taşımaya uygulanır. Google Maps bağlantısı rotayı yeniden hesaplar.
