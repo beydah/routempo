@@ -1,0 +1,2 @@
+# Contributing
+Run npm ci, npm test and npm run build with Node 24. Keep provider responses out of production fixtures. Add deterministic tests, describe any coverage gap, include attribution and check translations in both languages. Do not run the live browser test in CI. Use synthetic or public landmark routes only.

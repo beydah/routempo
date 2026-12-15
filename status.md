@@ -1,7 +1,7 @@
-# Delivery plan
+# Release status · 2026-12-15
 
-1. Verify Istanbul coverage, cost and restrictions.
-2. Test time-window ranking and routing adapters.
-3. Build Turkish and English guest planner and map.
-4. Verify mobile and desktop flows on real routes.
-5. Release after checking the public file list and permissions.
+- Public guest beta, Istanbul, TR/EN. Vercel static production deployed separately from GitHub Pages CI. A push alone does not update Vercel until the owner links GitHub there. Deploy only the contents of dist for a manual release.
+- Local tests passed (21). Public Chrome smoke check on the custom hostname used a DNS override to its published A record while the local router cached a negative response. TLS validation stayed on. Tested search, scheduled transit, road geometry, chart switching and navigation at 320/390/1440 px. No location history stored.
+- Standard browser requests per analysis: 1 per checked transport mode, 0–2 additional address lookups for a new trip, plus map tiles. Per browser: 20 requests per mode/day and 300/month, 60 searches/day and 900/month. No paid key, no automatic retry. Cancel and timeout supported. No global abuse controls. Disable public routing by taking the deployment offline if provider limits are approached.
+- Missing: full Istanbul transit coverage, reliable live crowding, traffic-aware road predictions, server-managed quotas, registration, account sync. Never put Maps or Supabase private credentials in this static site.
+- Next: validate more licensed feeds. For optional accounts, use a separate backend with Supabase Auth and per-user RLS, allowlist HTTPS callbacks and implement deletion before collecting addresses. For Google Routes, require a server-only key with restricted APIs, billing and hard quotas plus commercial terms review before enabling any traffic calls.

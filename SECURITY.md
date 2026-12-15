@@ -1,0 +1,2 @@
+# Security
+Do not put keys, private coordinates, trip links or personal screenshots in issues. Use GitHub private vulnerability reporting when available, or contact the maintainer through their GitHub profile. Never post exploit details publicly before a fix. Treat URL fragments as untrusted notes. Verify trips directly with the operator.
