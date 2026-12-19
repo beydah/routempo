@@ -36,3 +36,19 @@ test('Aborted request never starts',async t=>{
   await assert.rejects(road(a,b,1,'car',AbortSignal.abort()),{name:'AbortError'})
   assert.equal(fetch.mock.calls.length,0)
 })
+test('Recover blocked Photon via MOTIS without leaking out-of-area results',async t=>{
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async url=>{
+    calls.push(url.host)
+    if(url.host==='photon.komoot.io')throw new TypeError('Network error')
+    return Response.json([{lat:41,lon:29,country:'TR',name:'Station',areas:[{adminLevel:6,name:'Test'}]},null,{lat:1,lon:1,country:'TR',name:'Wrong'}])
+  })
+  assert.deepEqual(await search('Station'),[{...a,name:'Station, Test'}])
+  assert.deepEqual(calls,['photon.komoot.io','api.transitous.org'])
+})
+test('NoSegment is an empty itinerary and throttling is a provider error',async t=>{
+  t.mock.method(globalThis,'fetch',async url=>url.pathname.includes('routed-car')
+    ?Response.json({code:'NoSegment'},{status:400}):new Response(null,{status:429}))
+  assert.deepEqual(await road(a,b,1000,'car'),[])
+  await assert.rejects(road(a,b,1000,'bike'),{status:429})
+})

@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://routempo.beydahsaglam.com/sitemap.xml

@@ -3,7 +3,9 @@ const timestamp = n => Number.isSafeInteger(n) && n >= 0 && n <= 8.64e15;
 const duration = c => c.arrive - c.depart;
 const compare = (a,b) => a < b ? -1 : a > b ? 1 : 0;
 const order = (a,b) => a.arrive - b.arrive || duration(a) - duration(b)
-  || compare(a.mode,b.mode) || compare(String(a.id ?? ''),String(b.id ?? ''));
+  || compare(a.mode,b.mode) || compare(String(a.id ?? ''),String(b.id ?? ''))
+  || compare(a.detail ?? '',b.detail ?? '') || compare(a.walk ?? Infinity,b.walk ?? Infinity)
+  || compare(JSON.stringify(a.stops),JSON.stringify(b.stops));
 
 export function validateWindow(start,end,now=Date.now()) {
   if (![start,end,now].every(timestamp) || start < now || end < start) {
@@ -13,7 +15,37 @@ export function validateWindow(start,end,now=Date.now()) {
 
 function valid(c,start) {
   return c && timestamp(c.depart) && timestamp(c.arrive) && c.depart >= start
-    && c.arrive > c.depart && typeof c.mode === 'string' && c.mode.trim().length > 0;
+    && c.arrive > c.depart && ['car','bike','foot','transit'].includes(c.mode);
+}
+
+// Departure, vehicle and walk limits are hard constraints. Only arrival can miss.
+export function filterTrips(rows,{start,end,lo=start,hi=Infinity,vehicles=Infinity,walk=Infinity}) {
+  validateWindow(start,end,0);
+  if (!timestamp(lo) || !(hi===Infinity || timestamp(hi)) || lo>hi ||
+      !(vehicles===Infinity || Number.isSafeInteger(vehicles) && vehicles>=1) ||
+      !(walk===Infinity || Number.isFinite(walk) && walk>=0)) {
+    throw new RangeError('Invalid trip constraints');
+  }
+  const matches=[], near=[], seen=new Set();
+  const deviation=c=>Math.max(0,lo-c.arrive,c.arrive-hi);
+  for (let c of rows) {
+    if (!valid(c,start) || c.depart>end) continue;
+    if (c.mode==='transit') {
+      const count=Array.isArray(c.stops)?c.stops.length:0;
+      if (!count || count>vehicles || !Number.isFinite(c.walk) || c.walk<0 || c.walk>walk) continue;
+    } else if (c.arrive<lo) {
+      // OSRM returns a time-independent estimate. Shift both timestamps equally.
+      const shift=Math.min(end-c.depart,lo-c.arrive);
+      if (shift) c={...c,depart:c.depart+shift,arrive:c.arrive+shift};
+    }
+    const key=JSON.stringify([c.mode,c.depart,c.arrive,c.id,c.detail,c.stops,c.walk]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    (deviation(c)===0?matches:near).push(c);
+  }
+  matches.sort(order);
+  near.sort((a,b)=>deviation(a)-deviation(b)||order(a,b));
+  return {matches,near:near.slice(0,3)};
 }
 
 // All absolute times are milliseconds since epoch. The caller resolves local dates.
@@ -30,10 +62,11 @@ export function optimize(candidates, earliest) {
   const shortest = frontier.at(-1) ?? null;
   let balanced = null;
   let best = Infinity;
+  // Normalize against all eligible options. A dominated option can never win.
+  const maxDuration=rows.reduce((max,c)=>Math.max(max,duration(c)),0);
   for (const c of frontier) {
-    // Normalize on the frontier so dominated outliers cannot change the winner.
-    const arrivalScore = (c.arrive-first.arrive) / Math.max(1,shortest.arrive-first.arrive);
-    const durationScore = (duration(c)-duration(shortest)) / Math.max(1,duration(first)-duration(shortest));
+    const arrivalScore = (c.arrive-first.arrive) / Math.max(1,rows.at(-1).arrive-first.arrive);
+    const durationScore = (duration(c)-duration(shortest)) / Math.max(1,maxDuration-duration(shortest));
     const score = 0.5 * arrivalScore + 0.5 * durationScore;
     if (score < best) {
       balanced = c;

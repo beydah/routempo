@@ -1,6 +1,8 @@
 # Routempo
 
-Find a better time to leave. Compare scheduled public transport with road routes in Istanbul, without signing in.
+An open-source multimodal commute optimizer for Istanbul. Compare when to leave, how long each trip takes and which options meet your arrival window. No sign-in required.
+
+[Release report in Turkish](status.md) · [Setup](docs/setup.md) · [Field tests](audit.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 [Open planner](https://routempo.beydahsaglam.com/) · [Türkçe](#türkçe)
 
@@ -12,7 +14,7 @@ Try Kadıköy → Taksim. Search each address with Enter, select the correct res
 Node 24 and Python 3. Run `npm ci`, `npm test`, `npm run build`, then `npm start`. Visit http://127.0.0.1:3190/. No credentials or paid services. The optional live smoke test uses Python Playwright and installed Chrome (`python smoke.py`). GitHub Pages builds dist from main. Do not serve the repository root.
 
 ### How it works
-Photon resolves addresses. Transitous provides timetable options where available. FOSSGIS OSRM returns fixed road durations, with no live traffic or ferry wait predictions. The chart includes alternative modes. Recommendations prioritize transit, remove dominated options and minimize equally weighted normalized time in transit and arrival time. A departure at the beginning of the window may include waiting. Search is sampled, coverage is incomplete and estimates are not guarantees.
+Photon resolves addresses. Transitous provides timetable options where available. FOSSGIS OSRM returns fixed road durations, with no live traffic or ferry wait predictions. The chart includes alternative modes. Compare the best options by mode or select transit alone. The balanced score gives equal weight to normalized trip duration and arrival time. Arrival misses are listed separately. A partial İETT stop guide cannot confirm departures. A departure at the beginning of the window may include waiting. Search is sampled, coverage is incomplete and estimates are not guarantees.
 
 [Transitous sources](https://transitous.org/sources/) · [OSM contributors](https://www.openstreetmap.org/copyright) · [FOSSGIS policy](https://routing.openstreetmap.de/about.html) · [İBB data](https://data.ibb.gov.tr/dataset/hourly-traffic-density-data-set) · [İBB license](https://data.ibb.gov.tr/license)
 
@@ -23,3 +25,9 @@ Use only at low volume and non-commercially with these endpoints. Browser counte
 
 ### Türkçe
 İki noktayı arayıp listeden seçin. Kalkış aralığı ve isteğe bağlı varış saatlerini girin. Saatler İstanbul yerel saatidir. Toplu taşıma kapsamı eksik olabilir. Araç sayısı ve yürüyüş sınırı yalnızca toplu taşımaya uygulanır. Google Maps bağlantısı rotayı yeniden hesaplar.
+
+### Architecture and releases
+The browser runs app.js for interaction, time.js for local times and engine.js for ranking. transit.js and road.js isolate network adapters. connections.js holds a small directed stop index. Build with npm run build and deploy only dist with the headers in vercel.json. Preview and test before promoting on Vercel. GitHub Pages runs independently. No environment variables are required.
+
+### Roadmap
+Validate broader scheduled coverage, add shared request controls and verify account isolation before enabling sync.

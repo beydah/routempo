@@ -35,3 +35,17 @@ test("invalid inputs abort before networking",async()=>{
   await assert.rejects(transit({}, {},start,end), RangeError);
   await assert.rejects(transit({}, {},end,start), RangeError);
 });
+test("valid siblings survive null and cancelled journeys, preserve vehicle detail",()=>{
+  const route=parse(null,{...trip,cancelled:true},{...trip,legs:[{...trip.legs[1],duration:null}]},trip)
+  assert.equal(route.length,2)
+  assert.equal(route[1].legs[1].duration,600)
+  assert.equal(route[1].stops[0].mode,'BUS')
+})
+test("offset-aware query and malformed payload handling",async t=>{
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url.searchParams.get('time'),new Date(start).toISOString())
+    assert.equal(url.searchParams.get('searchWindow'),'7200')
+    return Response.json({error:'malformed'})
+  })
+  await assert.rejects(transit({lat:41,lon:29},{lat:41.1,lon:29.1},start,end),/invalid response/)
+})
