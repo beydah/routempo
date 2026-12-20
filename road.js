@@ -2,28 +2,34 @@ const box = [27.95, 40.75, 29.98, 41.62]
 const inside = p => Number.isFinite(p?.lat) && Number.isFinite(p?.lon)
   && p.lon >= box[0] && p.lat >= box[1] && p.lon <= box[2] && p.lat <= box[3]
 
-// Space requests separately per provider. Web Locks also serialize same-origin tabs.
+// Space consecutive requests per provider without adding a trailing delay on the first call.
 const queues = new Map()
+const lastDispatch = new Map()
+const MIN_GAP_MS = 1050
 export function requestJSON(url, signal) {
   const host = url.host
   const request = async () => {
     signal?.throwIfAborted()
+    const waitMs = MIN_GAP_MS - (Date.now() - (lastDispatch.get(host) ?? 0))
+    if (waitMs > 0) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, waitMs)
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason) }, {once: true})
+      })
+    }
+    signal?.throwIfAborted()
+    lastDispatch.set(host, Date.now())
     const timeout = AbortSignal.timeout(12000)
     const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
-    try {
-      const response = await fetch(url, {signal:stop, referrerPolicy:'strict-origin', credentials:'omit'})
-      if (!response.ok) {
-        if (response.status === 400 && host === 'routing.openstreetmap.de') {
-          const error = await response.json().catch(()=>null)
-          if (['NoRoute','NoSegment'].includes(error?.code)) return error
-        }
-        throw Object.assign(new Error(host + ' HTTP ' + response.status),{status:response.status})
+    const response = await fetch(url, {signal:stop, referrerPolicy:'strict-origin', credentials:'omit'})
+    if (!response.ok) {
+      if (response.status === 400 && host === 'routing.openstreetmap.de') {
+        const error = await response.json().catch(()=>null)
+        if (['NoRoute','NoSegment'].includes(error?.code)) return error
       }
-      return await response.json()
-    } finally {
-      // Hold the queue after dispatch, including failures and aborted requests.
-      await new Promise(resolve => setTimeout(resolve, 1050))
+      throw Object.assign(new Error(host + ' HTTP ' + response.status),{status:response.status})
     }
+    return await response.json()
   }
   if (globalThis.navigator?.locks) return navigator.locks.request(host, {signal}, request)
   const next = (queues.get(host) ?? Promise.resolve()).then(request)

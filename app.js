@@ -1,6 +1,7 @@
+import {getHub,planBackbone,PRESETS,searchHubs} from './backbone.js'
 import {connections} from './connections.js'
 import {demand} from './demand.js'
-import {historicalSpeed} from './history.js'
+import {expandRoadWindow,historicalSpeed} from './history.js'
 import {search,road} from './road.js'
 import {transit} from './transit.js'
 import {clock,day,minute,windowFor} from './time.js'
@@ -44,11 +45,11 @@ const map=L.map('map',{scrollWheelZoom:false}).setView([41.025,29.025],11)
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(map)
 const markers=L.layerGroup().addTo(map), lines=L.layerGroup().addTo(map)
 const points={}, lookups={}
-let active,picking,focus='a',analysis,current
+let active,picking,focus='a',analysis,current,modeFilter='all'
 const msg=text=>$('status').textContent=text
 const idle=()=>{active=null;$('go').textContent=t('Rotaları karşılaştır →','Compare routes →');$('go').removeAttribute('aria-busy')}
 function reset(){
- active?.abort();idle();analysis=null;current=null;lines.clearLayers();$('results').replaceChildren();msg('');zone()
+ active?.abort();idle();analysis=null;current=null;modeFilter='all';lines.clearLayers();$('results').replaceChildren();msg('');zone()
  $('form').hidden=false;$('edit').hidden=true
 }
 function draw(){
@@ -89,6 +90,15 @@ function suggest(id,places,empty){
   b.onclick=()=>{choose(id,p);$(id).focus();closeList(id)}
  }
 }
+function mergePlaces(local,remote){
+ const seen=new Set(),out=[]
+ for(const p of [...local,...remote]){
+  const key=p.name.toLowerCase()
+  if(seen.has(key))continue
+  seen.add(key);out.push(p)
+ }
+ return out.slice(0,8)
+}
 async function find(id){
  const q=$(id).value.trim()
  closeList(id)
@@ -97,14 +107,35 @@ async function find(id){
   return pin(id,lat,lon)
  }
  if(q.length<2)return suggest(id,[],t('En az iki harf yaz.','Enter at least two characters.'))
+ const local=searchHubs(q)
+ if(local.length)suggest(id,local,'')
+ else suggest(id,[],t('Aranıyor…','Searching…'))
  const req=lookups[id]=new AbortController()
- suggest(id,[],t('Aranıyor…','Searching…'))
  try{
   cap('search',60)
   const places=await search(q,req.signal)
   if(req.signal.aborted)return
-  suggest(id,places,t('Bulunamadı. İlçe ekle veya haritadan seç.','Try adding the district or pick on map.'))
- }catch(e){if(!req.signal.aborted)suggest(id,[],errText(e))}
+  const combined=mergePlaces(local,places)
+  suggest(id,combined,t('Bulunamadı. İlçe ekle veya haritadan seç.','Try adding the district or pick on map.'))
+ }catch(e){
+  if(!req.signal.aborted&&!local.length)suggest(id,[],errText(e))
+ }
+}
+async function resolveInput(id){
+ const q=$(id).value.trim()
+ if(!q)return null
+ if(/^\d{2}\.\d+,\s*\d{2}\.\d+$/.test(q)){
+  const [lat,lon]=q.split(',').map(Number)
+  if(lat>=40.75&&lat<=41.62&&lon>=27.95&&lon<=29.98)return {lat,lon,name:lat.toFixed(5)+', '+lon.toFixed(5)}
+ }
+ const local=searchHubs(q)
+ if(local.length)return local[0]
+ if(!navigator.onLine)return null
+ try{
+  cap('search',60)
+  const remote=await search(q,AbortSignal.timeout(7000))
+  return remote[0]||null
+ }catch{return null}
 }
 for(const id of ['a','b']){
  const input=$(id),box=$(id+'list')
@@ -117,7 +148,12 @@ for(const id of ['a','b']){
  }
  input.oninput=()=>{
   reset();closeList(id);delete points[id];input.parentElement.classList.remove('selected');draw()
-  if(input.value.trim().length>=2)timers[id]=setTimeout(()=>find(id),550)
+  const q=input.value.trim()
+  if(q.length>=2){
+   const local=searchHubs(q)
+   if(local.length)suggest(id,local,'')
+   timers[id]=setTimeout(()=>find(id),450)
+  }
  }
  input.onkeydown=e=>{
   const options=[...box.querySelectorAll('button')],i=options.findIndex(b=>b.id===input.getAttribute('aria-activedescendant'))
@@ -238,9 +274,31 @@ function drawer(){
 }
 $('saved').onclick=()=>{drawer();$('drawer').showModal()}
 $('dismiss').onclick=()=>$('drawer').close()
+function renderPresets(){
+ const box=$('presets')
+ if(!box)return
+ box.replaceChildren()
+ for(const p of PRESETS){
+  const btn=node('button',box,p.label)
+  btn.type='button'
+  btn.onclick=()=>{
+   clearNote()
+   const a=getHub(p.from),b=getHub(p.to)
+   if(!a||!b)return
+   choose('a',a);choose('b',b)
+   $('go').click()
+  }
+ }
+}
+renderPresets()
 function render(){
- const {matches,near,options,failed}=analysis
+ const {matches:allMatches,near,options,failed}=analysis
  const {start,lo,hi}=options
+ const availModes=[...new Set(allMatches.map(r=>r.mode))]
+ if(modeFilter!=='all'&&!availModes.includes(modeFilter))modeFilter='all'
+ const matches=modeFilter==='all'?allMatches:allMatches.filter(r=>r.mode===modeFilter)
+ const at=ms=>clock(ms)+(day(ms)!==day(start)?' (+1)':'')
+ const delta=n=>(n>0?'+':'')+min(n)
  const best=optimize(matches,start),base=best.baseline
  root.replaceChildren()
  const tags=new Map()
@@ -258,12 +316,45 @@ function render(){
  else {
   node('h2',root,t('Rota seçenekleri','Trip options'))
   node('small',root,points.a.name+' → '+points.b.name)
+  if(best.balanced){
+   const box=node('div',root,'');box.className='insight'
+   const savedVsBase=base?duration(base)-duration(best.shortest||best.balanced):0
+   const worst=matches.reduce((m,r)=>Math.max(m,duration(r)),0)
+   const savedVsWorst=worst-duration(best.shortest||best.balanced)
+   if(savedVsBase>=2*minute&&best.shortest){
+    node('strong',box,t(
+     at(best.shortest.depart)+' kalkışıyla '+min(savedVsBase)+' daha kısa sürer',
+     'Leaving at '+at(best.shortest.depart)+' saves '+min(savedVsBase)+' vs first departure'
+    ))
+   } else if(savedVsWorst>=3*minute&&best.shortest){
+    node('strong',box,t(
+     'En verimli kalkış '+at(best.shortest.depart)+' ('+min(duration(best.shortest))+') · en yoğun saate göre '+min(savedVsWorst)+' avantaj',
+     'Sweet spot '+at(best.shortest.depart)+' ('+min(duration(best.shortest))+') · '+min(savedVsWorst)+' faster than slowest slot'
+    ))
+   } else {
+    node('strong',box,t(
+     'Önerilen: '+modes[best.balanced.mode]+' · '+at(best.balanced.depart)+' → '+at(best.balanced.arrive)+' ('+min(duration(best.balanced))+')',
+     'Recommended: '+modes[best.balanced.mode]+' · '+at(best.balanced.depart)+' → '+at(best.balanced.arrive)+' ('+min(duration(best.balanced))+')'
+    ))
+   }
+   const sub=[]
+   if(best.balanced.estimated)sub.push(t('İstanbul omurga tarifesi (tahmini)','Istanbul backbone schedule (estimated)'))
+   if(best.balanced.estimatedTraffic)sub.push(t('İBB tarihsel trafik hız eğrisiyle modellendi','Modeled with İBB historical speed curve'))
+   if(!sub.length)sub.push(t('En kısa süre ve en erken varış eşit ağırlıklı dengelendi','Balanced equally between trip duration and arrival time'))
+   node('small',box,sub.join(' · '))
+  }
+  if(availModes.length>1){
+   const tabs=node('div',root,'');tabs.className='mode-tabs';tabs.role='group';tabs.ariaLabel=t('Ulaşım türü filtresi','Mode filter')
+   for(const m of ['all',...availModes]){
+    const b=node('button',tabs,m==='all'?t('Tümü','All')+' ('+allMatches.length+')':modes[m]+' ('+allMatches.filter(r=>r.mode===m).length+')')
+    b.type='button';b.setAttribute('aria-pressed',String(modeFilter===m))
+    b.onclick=()=>{modeFilter=m;render()}
+   }
+  }
   if(!base)node('small',root,t('İlk kalkışta uygun rota yok.','No baseline at the requested start.'))
  }
  const actions=[],detail=document.createElement('section')
  detail.className='timeline'
- const at=ms=>clock(ms)+(day(ms)!==day(start)?' (+1)':'')
- const delta=n=>(n>0?'+':'')+min(n)
  function select(r,scroll=false){
   current=r
   for(const [b,x] of actions)b.setAttribute('aria-pressed',String(x===r))
@@ -288,7 +379,13 @@ function render(){
     if(l.line)busyness(detail,l.line,ms)
     last=Number.isFinite(l.end)?l.end:ms+l.duration*1000
   }
-  if(r.km)node('p',detail,modes[r.mode]+' · '+r.km.toFixed(1)+' km · '+t('Trafik ve vapur beklemesi hariç.','Excludes traffic and ferry waits.'))
+  if(r.km){
+   const note=r.estimatedTraffic
+    ? t('İBB tarihsel trafik katsayısı ×'+r.trafficFactor+' (~'+r.historicalKmh+' km/h). Serbest akış '+min(r.freeFlowMs)+'.','Modeled via İBB historical speed ×'+r.trafficFactor+' (~'+r.historicalKmh+' km/h). Free-flow '+min(r.freeFlowMs)+'.')
+    : t('Trafik ve vapur beklemesi hariç.','Excludes traffic and ferry waits.')
+   node('p',detail,modes[r.mode]+' · '+r.km.toFixed(1)+' km · '+note)
+  }
+  if(r.estimated)node('small',detail,t('Canlı tarife eksikliğinde İstanbul raylı/metrobüs/vapur omurga ağı kullanıldı. Çıkmadan önce resmi sefer saatlerini doğrula.','Used Istanbul rail/metrobus/ferry backbone estimate where live feed was sparse. Verify operator timetables before leaving.'))
   stop(r.arrive,points.b.name)
   if(r.mode==='car'||r.legs?.some(l=>l.mode==='BUS')){
    const h=historicalSpeed(r.depart)
@@ -305,6 +402,8 @@ function render(){
   node('em',b,label)
   node('strong',b,at(r.depart)+' → '+at(r.arrive)+' · '+min(duration(r)))
   node('span',b,modes[r.mode]+(r.detail?' · '+r.detail:''))
+  if(r.estimated){const tag=node('span',b.querySelector('em')||b,' · '+t('Omurga tahmini','Backbone est.'));tag.className='badge-est'}
+  else if(r.estimatedTraffic){const tag=node('span',b.querySelector('em')||b,' · ×'+r.trafficFactor+' '+t('trafik','traffic'));tag.className='badge-est'}
   if(r.stops)node('small',b,r.transfers+t(' aktarma · ',' transfers · ')+r.walk+t(' dk yürüyüş · ',' min walk · ')+r.wait+t(' dk bekleme',' min wait'))
   if(base&&base!==r)node('small',b,t('İlk kalkışa göre süre ','vs baseline duration ')+delta(duration(r)-duration(base))+t(', varış ',', arrival ')+delta(r.arrive-base.arrive))
   b.onclick=()=>select(r,true);actions.push([b,r])
@@ -323,6 +422,7 @@ function render(){
   for(const r of [...matches].sort((a,b)=>a.depart-b.depart)){
    const b=node('button',chart,at(r.depart))
    node('div',b,min(duration(r)));node('small',b,modes[r.mode])
+   if(r===best.balanced||r===best.shortest)b.className='best-slot'
    b.style.height=(65+42*duration(r)/max)+'px'
    b.onclick=()=>select(r,true);actions.push([b,r])
    const line=node('button',textView,at(r.depart)+' → '+at(r.arrive)+' · '+min(duration(r))+' · '+(r.detail||modes[r.mode]))
@@ -392,14 +492,19 @@ $('lang').onclick=()=>{en=!en;language()}
 $('go').onclick=async()=>{
  if(active){reset();return}
  reset()
+ if(!navigator.onLine)return msg(t('Çevrimdışısın.','You are offline.'))
  for(const id of ['a','b'])if(!points[id]){
-  msg(t('Listeden konum seç veya haritaya dokun.','Choose a suggestion or pick on the map.'))
+  if($(id).value.trim().length>=2){
+   msg(t('Konum eşleştiriliyor…','Resolving location…'))
+   const auto=await resolveInput(id)
+   if(auto){choose(id,auto);continue}
+  }
+  msg(t('Listeden konum seç veya haritaya dokun.','Choose a suggestion or pick on map.'))
   $(id).focus();if($(id).value.trim())await find(id)
   return
  }
  if(points.a.lat===points.b.lat&&points.a.lon===points.b.lon)return msg(t('Farklı bir hedef seç.','Pick a different destination.'))
  if(!selected().length)return msg(t('En az bir ulaşım türü seç.','Choose at least one mode.'))
- if(!navigator.onLine)return msg(t('Çevrimdışısın.','You are offline.'))
  for(const id of ['changes','walk'])if(!$(id).checkValidity()){$('filters').open=true;$(id).reportValidity();return}
  let options
  try{options=windowFor(values())}catch(e){
@@ -417,10 +522,34 @@ $('go').onclick=async()=>{
   try{
    cap(mode,20)
    const signal=AbortSignal.any([ctrl.signal,AbortSignal.timeout(23500)])
-   const trips=mode==='transit'?await transit(points.a,points.b,start,end,signal):await road(points.a,points.b,start,mode,signal)
-   if(!trips.length)failed.push([mode,()=>t('Bu aralıkta rota yok. Tarife kapsamı eksik olabilir.','No route in window. Coverage may be incomplete.')])
-   else if(mode==='transit'&&!trips.some(r=>r.walk<=options.walk&&r.stops.length<=options.vehicles))failed.push([mode,()=>t('Araç veya yürüyüş sınırı aşıldı.','Walk or vehicle limit exceeded.')])
-   else rows.push(...trips)
+   if(mode==='transit'){
+    let live=[]
+    let liveErr=null
+    try{live=await transit(points.a,points.b,start,end,signal)}
+    catch(e){if(ctrl.signal.aborted)throw e;liveErr=e}
+    const validLive=live.filter(r=>r.walk<=options.walk&&r.stops.length<=options.vehicles)
+    const fallback=planBackbone(points.a,points.b,start,end,{vehicles:options.vehicles,walk:options.walk})
+    const bestLiveMs=validLive.length?Math.min(...validLive.map(duration)):Infinity
+    const bestFbMs=fallback.length?Math.min(...fallback.map(duration)):Infinity
+    if(validLive.length){
+     rows.push(...validLive)
+     // Augment when Transitous only returns a severe detour (>1.6x & >20m slower than Istanbul rail/metrobus spine)
+     if(fallback.length&&bestLiveMs>bestFbMs*1.6&&bestLiveMs-bestFbMs>20*minute)rows.push(...fallback)
+    } else if(fallback.length){
+     rows.push(...fallback)
+    } else if(liveErr){
+     failed.push([mode,()=>errText(liveErr)+' · '+id])
+    } else if(live.length){
+     failed.push([mode,()=>t('Araç veya yürüyüş sınırı aşıldı.','Walk or vehicle limit exceeded.')])
+    } else {
+     failed.push([mode,()=>t('Bu aralıkta rota yok. Tarife kapsamı eksik olabilir.','No route in window. Coverage may be incomplete.')])
+    }
+   } else {
+    const baseTrips=await road(points.a,points.b,start,mode,signal)
+    if(!baseTrips.length)failed.push([mode,()=>t('Bu aralıkta rota yok.','No route in window.')])
+    else if(mode==='car')rows.push(...expandRoadWindow(baseTrips[0],start,end,15))
+    else rows.push(...baseTrips)
+   }
   }catch(e){if(!ctrl.signal.aborted){failed.push([mode,()=>errText(e)+' · '+id]);console.warn({id,mode,kind:e.name,status:e.status})}}
   pending.delete(mode);if(active===ctrl)progress()
  }))
