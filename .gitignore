@@ -1,6 +1,13 @@
 node_modules/
+.next/
 dist/
-.env*
-*.log
-*.sqlite
-playwright-report/
+out/
+.vercel/
+.env
+.env.local
+.env.*.local
+screens/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+__pycache__/

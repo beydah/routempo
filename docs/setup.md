@@ -1,15 +1,34 @@
-# Running Routempo
+# Setup & Google Maps API Configuration
 
-Use Node 24 and Python 3. Run `npm ci`, `npm test`, `npm run build`, then `npm start`. Open http://127.0.0.1:3190/ and test a guest trip using public landmarks. Serve only `dist`. Verify HTTPS and real searches on each host since public providers may restrict origins.
+Routempo runs as a **Next.js App Router** application deployed on Vercel. All external provider requests happen server-side inside `/api/places`, `/api/routes`, and `/api/status` so keys never reach the browser.
 
-## Optional account infrastructure
+## 1. Local Development
 
-These are provisioning instructions for a future integration. The guest build has no required keys. Creating a project alone does not enable authentication.
+```bash
+npm install
+cp .env.example .env.local
+npm run dev
+```
 
-1. Confirm available free capacity and approval. Create a dedicated Supabase project. Keep its password and privileged keys in a server secret store. Plan a public `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` only for a reviewed client integration.
-2. Enable email verification and configure password recovery. Set the Authentication site URL to https://routempo.beydahsaglam.com/ and allowlist only exact callback URLs that your app implements. Do not allow wildcard production redirects.
-3. In Google Cloud configure the OAuth consent screen and a Web client. Register the production origin and copy the exact Supabase callback from its Google provider settings, normally `https://<project-ref>.supabase.co/auth/v1/callback`. Put the client ID and secret in Supabase's Google provider settings only. OAuth does not activate Google Routes.
-4. Implement PKCE callbacks, validate return destinations, restore guest input after login and implement session cleanup and deletion. Enable RLS before exposing tables. Restrict read, write and check policies to authenticated rows where `auth.uid() = owner_id`. Keep quota tables private. Do not sync locations without consent.
-5. Test with two isolated accounts and a guest, including failed login, verification, recovery, logout, account deletion, cross-owner denial and blocked redirects. Keep account UI disabled until verified.
+Visit `http://localhost:3000`. Without `GOOGLE_MAPS_API_KEY`, Routempo runs cleanly in **free hybrid fallback mode** (Istanbul Hubs + Photon + Transitous + OSRM + İBB Open Data + Istanbul backbone).
 
-[Google provider](https://supabase.com/docs/guides/auth/social-login/auth-google) · [Redirect allowlist](https://supabase.com/docs/guides/auth/redirect-urls) · [RLS](https://supabase.com/docs/guides/database/postgres/row-level-security)
+## 2. Enabling Live Google Routes API v2 & Places API (New)
+
+Google provides **10,000 free Essentials requests/month** per SKU (billing account required on Google Cloud). Routempo keeps every call in the Essentials tier via strict `X-Goog-FieldMask` headers, in-memory TTL caching (5 min routes / 10 min places), and a hard daily circuit breaker.
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/apis/library) and select or create a project.
+2. Enable:
+   - **Routes API** (`routes.googleapis.com`)
+   - **Places API (New)** (`places.googleapis.com`)
+3. Go to **APIs & Services → Credentials → Create Credentials → API Key**.
+4. Restrict the key under **API restrictions** to **Routes API** and **Places API (New)** only (do not add HTTP referrer restrictions since calls originate from Vercel serverless functions).
+5. In **Vercel Dashboard → routempo → Settings → Environment Variables**, add:
+   - `GOOGLE_MAPS_API_KEY`: `<your-api-key>`
+   - `ROUTEMPO_DAILY_GOOGLE_LIMIT`: `250` (default: `250`/day ≈ `7,500`/month, safely below the `10,000`/month free cap; automatically falls back to free providers when reached).
+6. Trigger a redeploy (or push to `main`). Open the `(i)` dialog in the app header to confirm `Google Routes v2 aktif` and monitor daily usage.
+
+## 3. Data Attributions
+
+- **Google Routes API v2 & Places API (New)** (when `GOOGLE_MAPS_API_KEY` is configured)
+- **İBB Open Data** — Hourly Traffic Density & Hourly Public Transport Boardings (`data.ibb.gov.tr/license`)
+- **Transitous / MOTIS**, **Photon (Komoot)**, **FOSSGIS OSRM**, **OpenStreetMap**
