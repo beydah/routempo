@@ -1,8 +1,10 @@
-import type { NextConfig } from "next";
+import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  images: { unoptimized: true },
-};
+  outputFileTracingIncludes: {
+    '/api/**': ['./src/lib/routing/data/**'],
+  },
+}
 
-export default nextConfig;
+export default nextConfig

@@ -51,7 +51,7 @@ export const COPY = {
     quotaLabel: 'Günlük Google kotası',
     setupNote:
       'Vercel Environment Variables içine GOOGLE_MAPS_API_KEY eklendiğinde tüm İETT otobüsleri, canlı durak saatleri ve Google trafik tahmini otomatik devreye girer.',
-    attributions: 'Veri kaynakları: Google Routes API, İBB Açık Veri, Transitous, OpenStreetMap.',
+    attributions: 'Veri kaynakları: İBB Resmi GTFS (İETT, Metro, Marmaray, Şehir Hatları), İBB Açık Veri, HERE, Google Routes, OpenStreetMap.',
     theme: 'Tema',
     info: 'Bilgi',
     back: 'Planla',
@@ -109,7 +109,7 @@ export const COPY = {
     quotaLabel: 'Daily Google budget',
     setupNote:
       'Add GOOGLE_MAPS_API_KEY in Vercel Environment Variables to enable live IETT buses, stop timetables, and Google traffic automatically.',
-    attributions: 'Data: Google Routes API, İBB Open Data, Transitous, OpenStreetMap.',
+    attributions: 'Data: Official İBB GTFS (İETT, Metro, Marmaray, Ferries), İBB Open Data, HERE, Google Routes, OpenStreetMap.',
     theme: 'Theme',
     info: 'Info',
     back: 'Plan',

@@ -383,16 +383,21 @@ export function PlannerShell() {
           </div>
           {status && (
             <span
-              title={status.googleConfigured ? t.googleActive : t.googleFallback}
+              title={
+                status.activeProvider === 'google'
+                  ? t.googleActive
+                  : status.activeProvider === 'here'
+                    ? 'HERE v8'
+                    : 'İBB Resmi GTFS'
+              }
               className="hidden sm:inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground"
             >
-              <span
-                className={cn(
-                  'size-1.5 rounded-full',
-                  status.googleConfigured ? 'bg-emerald-500' : 'bg-amber-500',
-                )}
-              />
-              {status.googleConfigured ? 'Google' : 'İBB+OSM'}
+              <span className="size-1.5 rounded-full bg-emerald-500" />
+              {status.activeProvider === 'google'
+                ? 'Google'
+                : status.activeProvider === 'here'
+                  ? 'HERE'
+                  : 'İBB GTFS'}
             </span>
           )}
         </div>

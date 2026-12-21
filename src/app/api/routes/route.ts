@@ -2,10 +2,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { planBackbone } from '@/lib/routing/backbone'
 import { filterTrips } from '@/lib/routing/engine'
 import { queryGoogleRoad, queryGoogleTransit } from '@/lib/routing/google-routes'
+import { queryHereRoad, queryHereTransit } from '@/lib/routing/here-routes'
+import { getGtfsStats, planIstanbulGtfs } from '@/lib/routing/istanbul-gtfs'
 import { queryOsrmRoad } from '@/lib/routing/osrm'
 import {
   getCachedRoute,
   getGoogleApiKey,
+  getHereApiKey,
   getProviderStatus,
   setCachedRoute,
 } from '@/lib/routing/quota'
@@ -42,7 +45,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'invalid_json' }, { status: 400 })
   }
 
-  if (!body?.from || !body?.to || !validCoord(body.from.lat, body.from.lon) || !validCoord(body.to.lat, body.to.lon)) {
+  if (
+    !body?.from ||
+    !body?.to ||
+    !validCoord(body.from.lat, body.from.lon) ||
+    !validCoord(body.to.lat, body.to.lon)
+  ) {
     return NextResponse.json({ error: 'invalid_coordinates' }, { status: 400 })
   }
 
@@ -74,6 +82,9 @@ export async function POST(request: NextRequest) {
   )
   const modes: TravelMode[] = requestedModes.length ? requestedModes : ['transit', 'car']
 
+  const googleConfigured = Boolean(getGoogleApiKey())
+  const hereConfigured = Boolean(getHereApiKey())
+
   const cacheKey = JSON.stringify([
     Number(body.from.lat.toFixed(4)),
     Number(body.from.lon.toFixed(4)),
@@ -87,12 +98,13 @@ export async function POST(request: NextRequest) {
     vehicles === Infinity ? 0 : vehicles,
     walk === Infinity ? 0 : walk,
     lang,
-    Boolean(getGoogleApiKey()),
+    googleConfigured,
+    hereConfigured,
   ])
 
   const cached = getCachedRoute<RouteResponsePayload>(cacheKey)
   if (cached) {
-    return NextResponse.json({ ...cached, quota: getProviderStatus() })
+    return NextResponse.json({ ...cached, quota: getProviderStatus(getGtfsStats()) })
   }
 
   const controller = new AbortController()
@@ -105,7 +117,6 @@ export async function POST(request: NextRequest) {
     road: RouteResponsePayload['provider']['road']
   } = { transit: 'none', road: 'none' }
   let quotaExhausted = false
-  const googleConfigured = Boolean(getGoogleApiKey())
 
   try {
     const tasks: Promise<void>[] = []
@@ -115,7 +126,7 @@ export async function POST(request: NextRequest) {
         (async () => {
           let transitTrips: TripCandidate[] = []
 
-          // 1. Primary: Google Routes API v2 (full Istanbul IETT, metro, Marmaray, Metrobüs, ferry)
+          // 1. Google Routes API v2 (optional, if GOOGLE_MAPS_API_KEY configured)
           if (googleConfigured) {
             try {
               const g = await queryGoogleTransit(
@@ -132,11 +143,41 @@ export async function POST(request: NextRequest) {
                 usedProvider.transit = 'google'
               }
             } catch {
-              // Fall through cleanly to free fallback
+              // Fall through cleanly
             }
           }
 
-          // 2. Secondary: Transitous open GTFS router
+          // 2. HERE Public Transit API v8 (optional zero-credit-card Limited Plan, if HERE_API_KEY configured)
+          if (!transitTrips.length && hereConfigured) {
+            try {
+              const h = await queryHereTransit(
+                body.from,
+                body.to,
+                start,
+                end,
+                lang,
+                controller.signal,
+              )
+              if (h.quotaExhausted) quotaExhausted = true
+              if (h.trips.length) {
+                transitTrips = h.trips
+                usedProvider.transit = 'here'
+              }
+            } catch {
+              // Fall through to official IBB GTFS
+            }
+          }
+
+          // 3. Official Built-in IBB GTFS RAPTOR Router (917 lines, 14,082 stops — ALL IETT + Metro + Marmaray + Ferries!)
+          if (!transitTrips.length) {
+            const gtfsTrips = planIstanbulGtfs(body.from, body.to, start, end, { vehicles, walk })
+            if (gtfsTrips.length) {
+              transitTrips = gtfsTrips
+              usedProvider.transit = 'ibb-gtfs'
+            }
+          }
+
+          // 4. Secondary fallback: Transitous open GTFS
           if (!transitTrips.length) {
             try {
               const t = await queryTransitous(body.from, body.to, start, end, controller.signal)
@@ -145,11 +186,11 @@ export async function POST(request: NextRequest) {
                 usedProvider.transit = 'transitous'
               }
             } catch {
-              // Fall through to Istanbul backbone
+              // Fall through to backbone
             }
           }
 
-          // 3. Always-on Istanbul multimodal backbone + IETT trunk bus corridors (55T, 38T, TM13, etc.)
+          // 5. Final spine safety net
           if (!transitTrips.length) {
             const b = planBackbone(body.from, body.to, start, end, { vehicles, walk })
             if (b.length) {
@@ -184,6 +225,27 @@ export async function POST(request: NextRequest) {
               if (g.trips.length) {
                 roadTrips = g.trips
                 usedProvider.road = 'google'
+              }
+            } catch {
+              // Fall through
+            }
+          }
+
+          if (!roadTrips.length && hereConfigured) {
+            try {
+              const h = await queryHereRoad(
+                mode,
+                body.from,
+                body.to,
+                start,
+                end,
+                lang,
+                controller.signal,
+              )
+              if (h.quotaExhausted) quotaExhausted = true
+              if (h.trips.length) {
+                roadTrips = h.trips
+                if (usedProvider.road === 'none') usedProvider.road = 'here'
               }
             } catch {
               // Fall through to OSRM
@@ -223,9 +285,10 @@ export async function POST(request: NextRequest) {
       transit: usedProvider.transit,
       road: usedProvider.road,
       googleActive: usedProvider.transit === 'google' || usedProvider.road === 'google',
+      hereActive: usedProvider.transit === 'here' || usedProvider.road === 'here',
       quotaExhausted,
     },
-    quota: getProviderStatus(),
+    quota: getProviderStatus(getGtfsStats()),
   }
 
   if (payload.matches.length || payload.near.length) {

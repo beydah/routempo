@@ -6,11 +6,13 @@ interface CacheEntry<T> {
   expiresAt: number
 }
 
-const DEFAULT_DAILY_LIMIT = 250 // <= 7,500/month, strictly under 10,000/month Google Essentials free tier
+const DEFAULT_GOOGLE_DAILY_LIMIT = 250 // <= 7,500/mo inside Google 10k free tier
+const DEFAULT_HERE_DAILY_LIMIT = 800 // <= 800/day inside HERE Limited Plan 1,000/day free (no credit card!)
 
 interface QuotaState {
   dayKey: string
-  used: number
+  googleUsed: number
+  hereUsed: number
   routeCache: Map<string, CacheEntry<unknown>>
   placeCache: Map<string, CacheEntry<unknown>>
 }
@@ -22,14 +24,16 @@ function getState(): QuotaState {
   if (!globalForQuota.__routempoQuota) {
     globalForQuota.__routempoQuota = {
       dayKey: today,
-      used: 0,
+      googleUsed: 0,
+      hereUsed: 0,
       routeCache: new Map(),
       placeCache: new Map(),
     }
   }
   if (globalForQuota.__routempoQuota.dayKey !== today) {
     globalForQuota.__routempoQuota.dayKey = today
-    globalForQuota.__routempoQuota.used = 0
+    globalForQuota.__routempoQuota.googleUsed = 0
+    globalForQuota.__routempoQuota.hereUsed = 0
   }
   return globalForQuota.__routempoQuota
 }
@@ -39,21 +43,43 @@ export function getGoogleApiKey(): string | null {
   return key && key.length >= 16 ? key : null
 }
 
+export function getHereApiKey(): string | null {
+  const key = process.env.HERE_API_KEY?.trim()
+  return key && key.length >= 16 ? key : null
+}
+
 export function getDailyLimit(): number {
   const raw = Number(process.env.ROUTEMPO_DAILY_GOOGLE_LIMIT)
   if (Number.isFinite(raw) && raw >= 0 && raw <= 5000) return Math.floor(raw)
-  return DEFAULT_DAILY_LIMIT
+  return DEFAULT_GOOGLE_DAILY_LIMIT
 }
 
-export function getProviderStatus(): ProviderStatus {
+export function getHereDailyLimit(): number {
+  const raw = Number(process.env.ROUTEMPO_DAILY_HERE_LIMIT)
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 5000) return Math.floor(raw)
+  return DEFAULT_HERE_DAILY_LIMIT
+}
+
+export function getProviderStatus(ibbStats?: { stops: number; routes: number; patterns: number }): ProviderStatus {
   const state = getState()
-  const limit = getDailyLimit()
-  const configured = Boolean(getGoogleApiKey())
+  const gLimit = getDailyLimit()
+  const hLimit = getHereDailyLimit()
+  const googleConfigured = Boolean(getGoogleApiKey())
+  const hereConfigured = Boolean(getHereApiKey())
+  const activeProvider = googleConfigured ? 'google' : hereConfigured ? 'here' : 'ibb-gtfs'
+
   return {
-    googleConfigured: configured,
-    dailyLimit: limit,
-    dailyUsed: state.used,
-    remaining: Math.max(0, limit - state.used),
+    activeProvider,
+    googleConfigured,
+    hereConfigured,
+    ibbGtfsLoaded: Boolean(ibbStats && ibbStats.stops > 0),
+    ibbStats,
+    dailyLimit: gLimit,
+    dailyUsed: state.googleUsed,
+    remaining: Math.max(0, gLimit - state.googleUsed),
+    hereDailyLimit: hLimit,
+    hereDailyUsed: state.hereUsed,
+    hereRemaining: Math.max(0, hLimit - state.hereUsed),
     dayKey: state.dayKey,
   }
 }
@@ -62,14 +88,24 @@ export function consumeGoogleBudget(count = 1): boolean {
   if (!getGoogleApiKey()) return false
   const state = getState()
   const limit = getDailyLimit()
-  if (state.used + count > limit) return false
-  state.used += count
+  if (state.googleUsed + count > limit) return false
+  state.googleUsed += count
+  return true
+}
+
+export function consumeHereBudget(count = 1): boolean {
+  if (!getHereApiKey()) return false
+  const state = getState()
+  const limit = getHereDailyLimit()
+  if (state.hereUsed + count > limit) return false
+  state.hereUsed += count
   return true
 }
 
 export function resetQuotaForTest(): void {
   const state = getState()
-  state.used = 0
+  state.googleUsed = 0
+  state.hereUsed = 0
   state.routeCache.clear()
   state.placeCache.clear()
 }

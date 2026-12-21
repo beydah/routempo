@@ -17,7 +17,7 @@ export interface Place {
   lat: number
   lon: number
   hub?: boolean
-  source?: 'hub' | 'google' | 'photon' | 'transitous' | 'map' | 'gps'
+  source?: 'hub' | 'google' | 'here' | 'ibb' | 'photon' | 'transitous' | 'map' | 'gps'
 }
 
 export interface TransitStopLeg {
@@ -58,7 +58,7 @@ export interface TripCandidate {
   mode: TravelMode
   depart: number
   arrive: number
-  source: 'google' | 'transitous' | 'backbone' | 'osrm'
+  source: 'google' | 'here' | 'ibb-gtfs' | 'transitous' | 'backbone' | 'osrm'
   estimated?: boolean
   estimatedTraffic?: boolean
   realTime?: boolean
@@ -90,10 +90,17 @@ export interface RouteRequestPayload {
 }
 
 export interface ProviderStatus {
+  activeProvider: 'google' | 'here' | 'ibb-gtfs'
   googleConfigured: boolean
+  hereConfigured: boolean
+  ibbGtfsLoaded: boolean
+  ibbStats?: { stops: number; routes: number; patterns: number }
   dailyLimit: number
   dailyUsed: number
   remaining: number
+  hereDailyLimit: number
+  hereDailyUsed: number
+  hereRemaining: number
   dayKey: string
 }
 
@@ -102,9 +109,10 @@ export interface RouteResponsePayload {
   near: TripCandidate[]
   failed: TravelMode[]
   provider: {
-    transit: 'google' | 'transitous' | 'backbone' | 'none'
-    road: 'google' | 'osrm' | 'none'
+    transit: 'google' | 'here' | 'ibb-gtfs' | 'transitous' | 'backbone' | 'none'
+    road: 'google' | 'here' | 'osrm' | 'none'
     googleActive: boolean
+    hereActive: boolean
     quotaExhausted: boolean
   }
   quota: ProviderStatus

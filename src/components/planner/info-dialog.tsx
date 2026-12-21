@@ -1,6 +1,6 @@
 'use client'
 
-import { CheckCircle2, CloudOff, Database, Info, ShieldCheck } from 'lucide-react'
+import { CheckCircle2, Database, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -10,6 +10,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
+import { Info } from 'lucide-react'
 import { COPY, type Lang } from '@/lib/i18n'
 import type { ProviderStatus } from '@/lib/routing/types'
 
@@ -20,9 +21,21 @@ interface InfoDialogProps {
 
 export function InfoDialog({ status, lang }: InfoDialogProps) {
   const t = COPY[lang]
-  const used = status?.dailyUsed ?? 0
-  const limit = status?.dailyLimit ?? 250
+  const active = status?.activeProvider ?? 'ibb-gtfs'
+  const isHere = active === 'here'
+  const isGoogle = active === 'google'
+
+  const used = isGoogle ? (status?.dailyUsed ?? 0) : isHere ? (status?.hereDailyUsed ?? 0) : 0
+  const limit = isGoogle
+    ? (status?.dailyLimit ?? 250)
+    : isHere
+      ? (status?.hereDailyLimit ?? 800)
+      : 0
   const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0
+
+  const stopsLabel = status?.ibbStats
+    ? `${status.ibbStats.routes.toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-US')} ${lang === 'tr' ? 'hat' : 'lines'} · ${status.ibbStats.stops.toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-US')} ${lang === 'tr' ? 'durak' : 'stops'}`
+    : null
 
   return (
     <Dialog>
@@ -47,44 +60,64 @@ export function InfoDialog({ status, lang }: InfoDialogProps) {
         </DialogHeader>
 
         <div className="space-y-3">
-          <div className="flex items-center justify-between rounded-xl border border-border bg-muted/50 px-3.5 py-2.5">
+          {/* Built-in official İBB GTFS status */}
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-muted/50 px-3.5 py-2.5">
             <div className="flex items-center gap-2 text-xs font-semibold">
-              {status?.googleConfigured ? (
-                <>
-                  <CheckCircle2 className="size-4 text-emerald-500" />
-                  <span>{t.googleActive}</span>
-                </>
-              ) : (
-                <>
-                  <CloudOff className="size-4 text-amber-500" />
-                  <span>{t.googleFallback}</span>
-                </>
-              )}
-            </div>
-            <span className="font-mono text-[11px] font-semibold text-muted-foreground tabular-nums">
-              {used} / {limit}
-            </span>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span className="inline-flex items-center gap-1">
-                <ShieldCheck className="size-3.5 text-primary" />
-                {t.quotaLabel}
+              <CheckCircle2 className="size-4 text-emerald-500 shrink-0" />
+              <span>
+                {isGoogle
+                  ? t.googleActive
+                  : isHere
+                    ? lang === 'tr'
+                      ? 'HERE v8 canlı (Kartsız Limited Plan)'
+                      : 'HERE v8 live (No-card Limited Plan)'
+                    : lang === 'tr'
+                      ? 'İBB Resmi GTFS aktif (Sınırsız)'
+                      : 'Official İBB GTFS active (Unlimited)'}
               </span>
-              <span className="font-mono tabular-nums">{pct}%</span>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className="h-full rounded-full bg-primary transition-[width] duration-300"
-                style={{ width: `${pct}%` }}
-              />
-            </div>
+            {stopsLabel && !isGoogle && !isHere && (
+              <span className="font-mono text-[11px] font-semibold text-muted-foreground tabular-nums shrink-0">
+                {stopsLabel}
+              </span>
+            )}
+            {(isGoogle || isHere) && (
+              <span className="font-mono text-[11px] font-semibold text-muted-foreground tabular-nums shrink-0">
+                {used} / {limit}
+              </span>
+            )}
           </div>
 
-          {!status?.googleConfigured && (
-            <div className="rounded-xl border border-border bg-card p-3 text-xs text-muted-foreground leading-relaxed">
-              {t.setupNote}
+          {(isGoogle || isHere) && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="size-3.5 text-primary" />
+                  {isGoogle ? t.quotaLabel : lang === 'tr' ? 'Günlük HERE kotası' : 'Daily HERE budget'}
+                </span>
+                <span className="font-mono tabular-nums">{pct}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-primary transition-[width] duration-300"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {!isGoogle && !isHere && (
+            <div className="rounded-xl border border-border bg-card p-3 text-xs text-muted-foreground leading-relaxed space-y-1.5">
+              <p>
+                {lang === 'tr'
+                  ? 'Tüm İETT otobüsleri, Metrobüs, Metro İstanbul, Marmaray ve vapur hatları doğrudan yerleşik İBB Açık Veri GTFS motoruyla kartsız ve sınırsız çalışır.'
+                  : 'All IETT buses, Metrobus, Metro Istanbul, Marmaray, and ferries run unlimited via the built-in official IBB GTFS engine.'}
+              </p>
+              <p>
+                {lang === 'tr'
+                  ? 'İsteğe bağlı canlı trafik için kredi kartsız HERE Limited Plan (HERE_API_KEY) veya Google Routes (GOOGLE_MAPS_API_KEY) eklenebilir.'
+                  : 'Optionally add a no-card HERE_API_KEY (Limited Plan) or GOOGLE_MAPS_API_KEY in Vercel for live traffic.'}
+              </p>
             </div>
           )}
         </div>
