@@ -15,13 +15,13 @@ const geistMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'Routempo — İstanbul Rota & Çıkış Saati',
+  title: 'Routempo — İstanbul Zaman & Enerji Rota Planlayıcı',
   description:
-    'İstanbul toplu taşıma, otobüs, metro, vapur ve araç rotalarını tek ekranda çıkış saatine göre karşılaştır.',
+    'İstanbul toplu taşıma, otobüs, metro, tramvay, metrobüs, minibüs, vapur, bisiklet ve araç için en iyi çıkış saatini ve en az yorucu rotayı bul.',
   metadataBase: new URL('https://routempo.beydahsaglam.com'),
   openGraph: {
     title: 'Routempo — İstanbul',
-    description: 'Ne zaman çıkmalı? İstanbul toplu taşıma ve araç rotalarını tek bakışta karşılaştır.',
+    description: 'Ne zaman çıkmalı? İstanbul için en iyi zaman & enerji rota optimizasyonu.',
     type: 'website',
     locale: 'tr_TR',
   },
@@ -42,11 +42,15 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="tr" suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable}`}>
+    <html
+      lang="tr"
+      suppressHydrationWarning
+      className={`${geistSans.variable} ${geistMono.variable}`}
+    >
       <body className="font-sans antialiased overflow-x-clip">
         <ThemeProvider>
           {children}
-          <Toaster position="bottom-right" richColors closeButton />
+          <Toaster position="top-center" richColors closeButton />
         </ThemeProvider>
       </body>
     </html>

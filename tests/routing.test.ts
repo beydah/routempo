@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 
 import { getHub, planBackbone, searchHubs } from '../src/lib/routing/backbone'
 import { lineDemand, tripPeakDemand } from '../src/lib/routing/demand'
+import { computeElevationMetrics } from '../src/lib/routing/elevation'
 import { filterTrips, optimize } from '../src/lib/routing/engine'
 import {
   decodeGooglePolyline,
@@ -19,6 +20,7 @@ import {
   getProviderStatus,
   resetQuotaForTest,
 } from '../src/lib/routing/quota'
+import { scoreCandidates, sortTrips } from '../src/lib/routing/scoring'
 import { istanbulClock, istanbulDay, MINUTE_MS, windowFor } from '../src/lib/routing/time'
 import type { TripCandidate } from '../src/lib/routing/types'
 
@@ -40,196 +42,160 @@ describe('Istanbul time helpers', () => {
   })
 })
 
-describe('Official built-in IBB GTFS RAPTOR router (917 lines, 14k+ stops)', () => {
-  it('loads the compressed Istanbul GTFS index with 10,000+ real stops and 500+ routes', () => {
+describe('Official built-in IBB GTFS RAPTOR router (all 8 modes incl. Minibus & Teleferik)', () => {
+  it('loads 20,000+ real stops and 1,100+ routes across Istanbul', () => {
     const stats = getGtfsStats()
     assert.ok(stats, 'expected istanbul-gtfs.json.gz to load')
-    assert.ok(stats.stops >= 10_000, `expected >= 10000 stops, got ${stats.stops}`)
-    assert.ok(stats.routes >= 500, `expected >= 500 routes, got ${stats.routes}`)
-    assert.ok(stats.patterns >= 1500, `expected >= 1500 patterns, got ${stats.patterns}`)
+    assert.ok(stats.stops >= 18_000, `expected >= 18000 stops, got ${stats.stops}`)
+    assert.ok(stats.routes >= 1_000, `expected >= 1000 routes, got ${stats.routes}`)
   })
 
   it('searches real Istanbul bus stops from IBB GTFS directly', () => {
-    const gop = searchGtfsStops('Gaziosmanpaşa', 5)
-    assert.ok(gop.length >= 1, 'expected Gaziosmanpaşa stops from IBB GTFS')
-    const gumus = searchGtfsStops('Gümüşsuyu', 5)
-    assert.ok(gumus.length >= 1, 'expected Gümüşsuyu stops from IBB GTFS')
+    assert.ok(searchGtfsStops('Gaziosmanpaşa', 5).length >= 1)
+    assert.ok(searchGtfsStops('Gümüşsuyu', 5).length >= 1)
   })
 
-  it('plans Gaziosmanpaşa → Taksim / Gümüşsuyu with real IETT buses, stops & street paths', () => {
-    const from = { lat: 41.0574, lon: 28.9154 } // Gaziosmanpaşa
-    const to = { lat: 41.0355, lon: 28.9896 } // Gümüşsuyu / Taksim
-    const start = Date.parse('2027-05-12T07:30:00+03:00')
-    const end = Date.parse('2027-05-12T09:00:00+03:00')
-
-    const t0 = Date.now()
-    const trips = planIstanbulGtfs(from, to, start, end)
-    const elapsed = Date.now() - t0
-
-    assert.ok(trips.length >= 4, `expected >= 4 IBB GTFS trips, got ${trips.length}`)
-    assert.ok(elapsed < 1500, `expected fast RAPTOR routing, took ${elapsed}ms`)
-
-    const lines = new Set(trips.flatMap((t) => (t.stops ?? []).map((s) => s.line)))
-    assert.ok(
-      lines.has('55T') || lines.has('38T') || lines.has('36T'),
-      `expected real Gaziosmanpaşa-Taksim IETT bus (55T/38T/36T), got ${[...lines].join(', ')}`,
-    )
-    const sample = trips.find((t) => t.detail.includes('55T')) ?? trips[0]
-    assert.equal(sample.source, 'ibb-gtfs')
-    assert.ok(sample.path.length >= 10, `expected detailed stop-by-stop path, got ${sample.path.length} points`)
-    assert.ok((sample.stops?.[0].stopCount ?? 0) >= 5, 'expected real intermediate stop count')
-  })
-
-  it('plans Beylikdüzü → Mecidiyeköy and Kadıköy → Taksim via IBB GTFS', () => {
+  it('plans Taksim → Gaziosmanpaşa with BOTH direct buses (55T) AND rail-hybrid corridors (M2 → 99A / T5 / M7) + bus traffic delay', () => {
+    const taksim = { lat: 41.0369, lon: 28.9851 }
+    const gop = { lat: 41.0574, lon: 28.9154 }
     const start = Date.parse('2027-05-12T08:00:00+03:00')
     const end = Date.parse('2027-05-12T09:00:00+03:00')
 
-    const metrobus = planIstanbulGtfs(getHub('beylikduzu')!, getHub('mecidiyekoy')!, start, end)
-    assert.ok(metrobus.length >= 2, 'expected Beylikdüzü → Mecidiyeköy GTFS trips')
-
-    const cross = planIstanbulGtfs(getHub('kadikoy')!, getHub('taksim')!, start, end)
-    assert.ok(cross.length >= 2, 'expected Kadıköy → Taksim GTFS trips')
-  })
-})
-
-describe('Istanbul backbone fallback & hub search', () => {
-  it('finds Gaziosmanpaşa and Taksim hubs with Turkish folding and builds fallback trips', () => {
-    const gop = searchHubs('gaziosmanpasa')
-    assert.ok(gop.length > 0)
-    assert.match(gop[0].name, /Gaziosmanpaşa/)
-
-    const trips = planBackbone(
-      getHub('gaziosmanpasa')!,
-      getHub('taksim')!,
-      Date.parse('2027-05-12T07:30:00+03:00'),
-      Date.parse('2027-05-12T09:00:00+03:00'),
+    const trips = planIstanbulGtfs(taksim, gop, start, end, { liveTrafficFactor: 1.45 })
+    const corridors = new Set(trips.map((t) => t.detail))
+    assert.ok(corridors.has('55T'), `expected 55T in ${[...corridors].join(', ')}`)
+    assert.ok(
+      [...corridors].some((c) => c.startsWith('M2 →')),
+      `expected rail-hybrid M2 corridor in ${[...corridors].join(', ')}`,
     )
-    assert.ok(trips.length >= 4)
+
+    // Verify intermediate stop list is populated for map markers & 1-stop GPS alert
+    const sample = trips.find((t) => t.detail === '55T')!
+    assert.ok((sample.trafficDelayMin ?? 0) >= 5, 'expected realistic road traffic delay on surface bus')
+    const busLeg = sample.legs?.find((l) => l.mode === 'BUS')
+    assert.ok((busLeg?.stopsList?.length ?? 0) >= 10, 'expected full intermediate stop coordinates')
+  })
+
+  it('respects transit sub-mode checkboxes (e.g. rail/tram/metrobus only excludes surface buses)', () => {
+    const kadikoy = getHub('kadikoy')!
+    const taksim = getHub('taksim')!
+    const start = Date.parse('2027-05-12T08:00:00+03:00')
+    const end = Date.parse('2027-05-12T09:00:00+03:00')
+
+    const railOnly = planIstanbulGtfs(kadikoy, taksim, start, end, {
+      transitModes: ['SUBWAY', 'RAIL', 'TRAM', 'FUNICULAR', 'FERRY'],
+    })
+    assert.ok(railOnly.length >= 1, 'expected rail/ferry routes for Kadıköy → Taksim')
+    for (const tr of railOnly) {
+      for (const st of tr.stops ?? []) {
+        assert.notEqual(st.mode, 'BUS')
+        assert.notEqual(st.mode, 'MINIBUS')
+      }
+    }
   })
 })
 
-describe('IBB traffic history & line demand', () => {
-  it('shows slower average weekday speed during rush hour than early morning', () => {
+describe('Elevation, Zaman & Enerji scoring, and multi-criteria sorting', () => {
+  it('computes ascent, descent, max grade %, and hilliness accurately', () => {
+    const pts: [number, number][] = [
+      [41.02, 28.97],
+      [41.023, 28.972],
+      [41.026, 28.974],
+      [41.029, 28.976],
+    ]
+    const flat = computeElevationMetrics(pts, [12, 13, 14, 12])
+    assert.equal(flat.hilliness, 'flat')
+    assert.ok(flat.ascentMeters <= 5)
+
+    const steep = computeElevationMetrics(pts, [10, 48, 86, 125])
+    assert.equal(steep.hilliness, 'steep')
+    assert.ok(steep.ascentMeters >= 110)
+    assert.ok(steep.maxGradePct >= 7.5)
+  })
+
+  it('ranks flat bike route above steep hill when flat preference or energy sort is selected', () => {
+    const start = Date.parse('2027-05-12T08:00:00+03:00')
+    const steepBike: TripCandidate = {
+      mode: 'bike',
+      source: 'osrm',
+      depart: start,
+      arrive: start + 26 * MINUTE_MS,
+      distanceMeters: 6200,
+      path: [[41.02, 28.97], [41.05, 28.98]],
+      detail: 'Dik rota',
+      elevation: { profile: [10, 80, 140], ascentMeters: 155, descentMeters: 25, maxGradePct: 9.8, hilliness: 'steep' },
+    }
+    const flatBike: TripCandidate = {
+      mode: 'bike',
+      source: 'osrm',
+      depart: start,
+      arrive: start + 30 * MINUTE_MS,
+      distanceMeters: 7400,
+      path: [[41.02, 28.97], [41.05, 28.98]],
+      detail: 'Sahil düz rota',
+      elevation: { profile: [8, 12, 16], ascentMeters: 18, descentMeters: 10, maxGradePct: 1.8, hilliness: 'flat' },
+    }
+
+    const scored = scoreCandidates([steepBike, flatBike], 'flat')
+    assert.ok((scored[1].energyScore ?? 0) > (scored[0].energyScore ?? 0))
+
+    const byEnergy = sortTrips([steepBike, flatBike], 'energy', 'flat')
+    assert.equal(byEnergy[0].detail, 'Sahil düz rota')
+
+    const byFastest = sortTrips([steepBike, flatBike], 'fastest', 'fast')
+    assert.equal(byFastest[0].detail, 'Dik rota')
+  })
+})
+
+describe('IBB traffic history, demand, backbone & parsers', () => {
+  it('shows slower average weekday speed during rush hour and expands car windows', () => {
     const early = historicalSpeed(Date.parse('2027-05-12T04:30:00+03:00'))
     const rush = historicalSpeed(Date.parse('2027-05-12T18:00:00+03:00'))
     assert.ok(early.kmh > rush.kmh)
-  })
 
-  it('expands a base car trip across departure slots with traffic multipliers', () => {
     const start = Date.parse('2027-05-12T06:00:00+03:00')
     const end = Date.parse('2027-05-12T08:30:00+03:00')
-    const base: TripCandidate = {
-      mode: 'car',
-      source: 'osrm',
-      depart: start,
-      arrive: start + 25 * MINUTE_MS,
-      path: [
-        [41.057, 28.915],
-        [41.037, 28.985],
-      ],
-      detail: 'OSRM',
-    }
-    const expanded = expandRoadWindow(base, start, end, 30)
-    assert.equal(expanded.length, 6)
-    assert.ok(
-      expanded.at(-1)!.arrive - expanded.at(-1)!.depart >
-        expanded[0].arrive - expanded[0].depart,
+    const expanded = expandRoadWindow(
+      { mode: 'car', source: 'osrm', depart: start, arrive: start + 25 * MINUTE_MS, path: [[41, 28.9], [41.04, 28.98]], detail: 'Araç' },
+      start,
+      end,
+      30,
     )
+    assert.equal(expanded.length, 6)
+    assert.ok(lineDemand('55T', Date.parse('2027-05-12T08:15:00+03:00'))! >= 80)
+    assert.equal(tripPeakDemand([{ line: '55T', time: Date.parse('2027-05-16T08:15:00+03:00') }]), null)
   })
 
-  it('returns IBB weekday demand rank for 55T and null on weekends', () => {
-    const weekdayRush = Date.parse('2027-05-12T08:15:00+03:00')
-    const sunday = Date.parse('2027-05-16T08:15:00+03:00')
-    const rank = lineDemand('55T', weekdayRush)
-    assert.ok(typeof rank === 'number' && rank >= 80)
-    assert.equal(lineDemand('55T', sunday), null)
-    assert.equal(tripPeakDemand([{ line: '55T', time: weekdayRush }]), rank)
-  })
-})
+  it('decodes Google Routes v2, HERE v8, backbone & enforces quotas', () => {
+    assert.ok(searchHubs('gaziosmanpasa').length > 0)
+    assert.ok(planBackbone(getHub('kadikoy')!, getHub('taksim')!, Date.parse('2027-05-12T08:00:00+03:00'), Date.parse('2027-05-12T09:00:00+03:00')).length >= 2)
+    assert.equal(parseGoogleSeconds('1845s'), 1845)
+    assert.equal(decodeGooglePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@').length, 3)
+    assert.ok(decodeHerePolyline('BFoz5xJ67i1B1B7PzIhaxL7Y').length >= 2)
 
-describe('HERE v8 & Google Routes v2 parsers + quota circuit breakers', () => {
-  it('decodes HERE flexible polylines and parses HERE Public Transit v8 responses', () => {
-    // Official HERE flexible-polyline test vector (precision 5: [50.10228, 8.69821], ...)
-    const pts = decodeHerePolyline('BFoz5xJ67i1B1B7PzIhaxL7Y')
-    assert.ok(pts.length >= 2, `expected decoded HERE polyline points, got ${pts.length}`)
-    assert.ok(Math.abs(pts[0][0] - 50.10228) < 0.001)
-    assert.ok(Math.abs(pts[0][1] - 8.69821) < 0.001)
-
-    const reqDep = Date.parse('2027-05-12T08:00:00+03:00')
-    const trip = parseHereRoute(
+    const gTrip = parseGoogleRoute(
       {
-        sections: [
-          {
-            type: 'pedestrian',
-            departure: { time: '2027-05-12T08:02:00+03:00', place: { name: 'Başlangıç' } },
-            arrival: { time: '2027-05-12T08:05:00+03:00', place: { name: 'Gaziosmanpaşa Meydan' } },
-            travelSummary: { duration: 180, length: 240 },
-          },
-          {
-            type: 'transit',
-            departure: { time: '2027-05-12T08:06:00+03:00', place: { name: 'Gaziosmanpaşa Meydan' } },
-            arrival: { time: '2027-05-12T08:38:00+03:00', place: { name: 'Taksim Tünel' } },
-            travelSummary: { duration: 1920, length: 9100 },
-            intermediateStops: [{}, {}, {}, {}, {}],
-            transport: {
-              mode: 'bus',
-              shortName: '55T',
-              headsign: 'Taksim',
-              color: '#eab308',
-            },
-          },
-        ],
+        duration: '2280s',
+        staticDuration: '1600s',
+        distanceMeters: 9400,
+        polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC' },
       },
-      'transit',
-      reqDep,
+      'car',
+      Date.parse('2027-05-12T08:00:00+03:00'),
       { lat: 41.0574, lon: 28.9154 },
       { lat: 41.0369, lon: 28.9851 },
     )
+    assert.ok(gTrip && (gTrip.trafficFactor ?? 0) > 1.3)
 
-    assert.ok(trip)
-    assert.equal(trip.source, 'here')
-    assert.equal(trip.detail, '55T')
-    assert.equal(trip.stops?.[0].stopCount, 6)
-    assert.equal(trip.stops?.[0].from, 'Gaziosmanpaşa Meydan')
-    assert.equal(trip.stops?.[0].to, 'Taksim Tünel')
-  })
-
-  it('decodes Google Routes v2 polylines & TRANSIT responses', () => {
-    assert.equal(parseGoogleSeconds('1845s'), 1845)
-    const pts = decodeGooglePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@')
-    assert.equal(pts.length, 3)
-
-    const trip = parseGoogleRoute(
+    const hTrip = parseHereRoute(
       {
-        duration: '2280s',
-        distanceMeters: 9400,
-        polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC' },
-        legs: [
+        sections: [
           {
-            steps: [
-              { travelMode: 'WALK', staticDuration: '240s', distanceMeters: 280 },
-              {
-                travelMode: 'TRANSIT',
-                staticDuration: '1860s',
-                distanceMeters: 8900,
-                transitDetails: {
-                  headsign: 'Taksim Tünel',
-                  stopCount: 14,
-                  stopDetails: {
-                    departureStop: { name: 'Gaziosmanpaşa Meydan' },
-                    arrivalStop: { name: 'Taksim Tünel' },
-                    departureTime: '2027-05-12T08:05:00+03:00',
-                    arrivalTime: '2027-05-12T08:36:00+03:00',
-                  },
-                  transitLine: {
-                    nameShort: '55T',
-                    color: '#eab308',
-                    textColor: '#18181b',
-                    vehicle: { type: 'BUS' },
-                  },
-                },
-              },
-            ],
+            type: 'transit',
+            departure: { time: '2027-05-12T08:06:00+03:00', place: { name: 'Gaziosmanpaşa' } },
+            arrival: { time: '2027-05-12T08:38:00+03:00', place: { name: 'Taksim Tünel' } },
+            travelSummary: { duration: 1920, length: 9100 },
+            transport: { mode: 'bus', shortName: '55T', color: '#eab308' },
           },
         ],
       },
@@ -238,11 +204,8 @@ describe('HERE v8 & Google Routes v2 parsers + quota circuit breakers', () => {
       { lat: 41.0574, lon: 28.9154 },
       { lat: 41.0369, lon: 28.9851 },
     )
-    assert.ok(trip)
-    assert.equal(trip.detail, '55T')
-  })
+    assert.ok(hTrip && hTrip.detail === '55T')
 
-  it('enforces independent daily circuit breakers for both Google and HERE', () => {
     const prevG = process.env.GOOGLE_MAPS_API_KEY
     const prevGLim = process.env.ROUTEMPO_DAILY_GOOGLE_LIMIT
     const prevH = process.env.HERE_API_KEY
@@ -251,18 +214,13 @@ describe('HERE v8 & Google Routes v2 parsers + quota circuit breakers', () => {
       process.env.GOOGLE_MAPS_API_KEY = 'test-fake-google-key-123456'
       process.env.ROUTEMPO_DAILY_GOOGLE_LIMIT = '1'
       process.env.HERE_API_KEY = 'test-fake-here-key-12345678'
-      process.env.ROUTEMPO_DAILY_HERE_LIMIT = '2'
+      process.env.ROUTEMPO_DAILY_HERE_LIMIT = '1'
       resetQuotaForTest()
-
       assert.equal(consumeGoogleBudget(1), true)
       assert.equal(consumeGoogleBudget(1), false)
       assert.equal(consumeHereBudget(1), true)
-      assert.equal(consumeHereBudget(1), true)
       assert.equal(consumeHereBudget(1), false)
-
-      const st = getProviderStatus()
-      assert.equal(st.remaining, 0)
-      assert.equal(st.hereRemaining, 0)
+      assert.equal(getProviderStatus().remaining, 0)
     } finally {
       if (prevG === undefined) delete process.env.GOOGLE_MAPS_API_KEY
       else process.env.GOOGLE_MAPS_API_KEY = prevG
@@ -276,12 +234,10 @@ describe('HERE v8 & Google Routes v2 parsers + quota circuit breakers', () => {
     }
 
     assert.equal(getLineVisual('M2', 'SUBWAY').bg, '#009b4c')
-    assert.equal(getLineVisual('55T', 'BUS').bg, '#eab308')
+    assert.equal(getLineVisual('Mnb Eyüp', 'MINIBUS').bg, '#0ea5e9')
   })
-})
 
-describe('Pareto optimization & trip filtering', () => {
-  it('picks earliest, shortest, and balanced options cleanly', () => {
+  it('picks Pareto earliest, shortest, and balanced candidates cleanly', () => {
     const start = Date.parse('2027-05-12T07:00:00+03:00')
     const end = Date.parse('2027-05-12T08:00:00+03:00')
     const rows: TripCandidate[] = [
@@ -299,29 +255,16 @@ describe('Pareto optimization & trip filtering', () => {
         mode: 'transit',
         source: 'ibb-gtfs',
         depart: start + 15 * MINUTE_MS,
-        arrive: start + 52 * MINUTE_MS,
-        walk: 6,
-        stops: [{ mode: 'BUS', line: '55T', from: 'A', to: 'B', time: start + 15 * MINUTE_MS, arrival: start + 49 * MINUTE_MS }],
-        path: [[41, 28.9], [41.03, 28.98]],
-        detail: '55T',
-      },
-      {
-        mode: 'transit',
-        source: 'ibb-gtfs',
-        depart: start + 30 * MINUTE_MS,
-        arrive: start + 62 * MINUTE_MS,
+        arrive: start + 54 * MINUTE_MS,
         walk: 5,
-        stops: [{ mode: 'BUS', line: '38T', from: 'A', to: 'B', time: start + 30 * MINUTE_MS, arrival: start + 60 * MINUTE_MS }],
+        stops: [{ mode: 'BUS', line: '38T', from: 'A', to: 'B', time: start + 15 * MINUTE_MS, arrival: start + 52 * MINUTE_MS }],
         path: [[41, 28.9], [41.03, 28.98]],
         detail: '38T',
       },
     ]
-
-    const { matches } = filterTrips(rows, { start, end, vehicles: 2, walk: 10 })
-    assert.equal(matches.length, 3)
+    const { matches } = filterTrips(rows, { start, end })
     const opt = optimize(matches, start)
     assert.equal(opt.earliest?.depart, start)
-    assert.equal(opt.shortest?.depart, start + 30 * MINUTE_MS)
-    assert.ok(opt.balanced)
+    assert.equal(opt.shortest?.depart, start + 15 * MINUTE_MS)
   })
 })

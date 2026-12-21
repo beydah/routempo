@@ -12,7 +12,9 @@ const KNOWN_LINES: Record<string, { bg: string; fg: string; kind: TransitVehicle
   M1A: { bg: '#e11d2e', fg: '#ffffff', kind: 'SUBWAY' },
   M1B: { bg: '#e11d2e', fg: '#ffffff', kind: 'SUBWAY' },
   M2: { bg: '#009b4c', fg: '#ffffff', kind: 'SUBWAY' },
+  M2A: { bg: '#009b4c', fg: '#ffffff', kind: 'SUBWAY' },
   M3: { bg: '#009ad9', fg: '#ffffff', kind: 'SUBWAY' },
+  M3A: { bg: '#009ad9', fg: '#ffffff', kind: 'SUBWAY' },
   M4: { bg: '#e4007c', fg: '#ffffff', kind: 'SUBWAY' },
   M5: { bg: '#682c88', fg: '#ffffff', kind: 'SUBWAY' },
   M6: { bg: '#b6905c', fg: '#ffffff', kind: 'SUBWAY' },
@@ -27,7 +29,11 @@ const KNOWN_LINES: Record<string, { bg: string; fg: string; kind: TransitVehicle
   T4: { bg: '#ee7203', fg: '#ffffff', kind: 'TRAM' },
   T5: { bg: '#7d4199', fg: '#ffffff', kind: 'TRAM' },
   F1: { bg: '#7c6b53', fg: '#ffffff', kind: 'FUNICULAR' },
+  F2: { bg: '#7c6b53', fg: '#ffffff', kind: 'FUNICULAR' },
+  F3: { bg: '#7c6b53', fg: '#ffffff', kind: 'FUNICULAR' },
   F4: { bg: '#6b7280', fg: '#ffffff', kind: 'FUNICULAR' },
+  TF1: { bg: '#0d9488', fg: '#ffffff', kind: 'FUNICULAR' },
+  TF2: { bg: '#0d9488', fg: '#ffffff', kind: 'FUNICULAR' },
 }
 
 function contrastText(hex: string): string {
@@ -68,8 +74,21 @@ export function getLineVisual(
   if (KNOWN_LINES[key]) {
     return { ...KNOWN_LINES[key], shortLabel: compactLabel || raw }
   }
-  if (/METROB[ÜU]S|^34[A-Z]?$/.test(key)) {
-    return { bg: '#d97706', fg: '#ffffff', kind: 'BUS', shortLabel: raw.startsWith('34') ? raw : 'Metrobüs' }
+  if (mode === 'METROBUS' || /METROB[ÜU]S|^34(A|AS|BZ|C|G|T|Z)?$/.test(key)) {
+    return {
+      bg: '#d97706',
+      fg: '#ffffff',
+      kind: 'METROBUS',
+      shortLabel: raw.startsWith('34') ? raw : 'Metrobüs',
+    }
+  }
+  if (mode === 'MINIBUS') {
+    return {
+      bg: '#0ea5e9',
+      fg: '#ffffff',
+      kind: 'MINIBUS',
+      shortLabel: compactLabel || raw,
+    }
   }
   if (mode === 'FERRY' || /VAPUR|IDO|ŞEHİR HATLARI|TURYOL|DENTUR/.test(key)) {
     return { bg: '#0284c7', fg: '#ffffff', kind: 'FERRY', shortLabel: compactLabel || 'Vapur' }
@@ -86,7 +105,6 @@ export function getLineVisual(
   if (mode === 'WALK' || mode === 'TRANSFER') {
     return { bg: '#64748b', fg: '#ffffff', kind: mode, shortLabel: '' }
   }
-  // Default İETT bus badge: distinctive warm amber-gold
   return { bg: '#eab308', fg: '#18181b', kind: 'BUS', shortLabel: compactLabel || raw }
 }
 

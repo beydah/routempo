@@ -1,14 +1,31 @@
 export type TravelMode = 'transit' | 'car' | 'bike' | 'foot'
 
-export type TransitVehicleKind =
-  | 'SUBWAY'
-  | 'RAIL'
-  | 'TRAM'
+export type TransitSubMode =
   | 'BUS'
+  | 'METROBUS'
+  | 'SUBWAY'
+  | 'TRAM'
+  | 'RAIL'
   | 'FERRY'
   | 'FUNICULAR'
-  | 'WALK'
-  | 'TRANSFER'
+  | 'MINIBUS'
+
+export const ALL_TRANSIT_SUBMODES: readonly TransitSubMode[] = [
+  'BUS',
+  'METROBUS',
+  'SUBWAY',
+  'TRAM',
+  'RAIL',
+  'FERRY',
+  'FUNICULAR',
+  'MINIBUS',
+] as const
+
+export type TransitVehicleKind = TransitSubMode | 'WALK' | 'TRANSFER'
+
+export type HillPreference = 'flat' | 'balanced' | 'fast'
+
+export type SortMode = 'balanced' | 'fastest' | 'energy' | 'calm' | 'transfers' | 'walk'
 
 export interface Place {
   name: string
@@ -18,6 +35,12 @@ export interface Place {
   lon: number
   hub?: boolean
   source?: 'hub' | 'google' | 'here' | 'ibb' | 'photon' | 'transitous' | 'map' | 'gps'
+}
+
+export interface IntermediateStop {
+  name: string
+  lat: number
+  lon: number
 }
 
 export interface TransitStopLeg {
@@ -51,6 +74,15 @@ export interface JourneyLeg {
   stopCount?: number
   realTime?: boolean
   path?: [number, number][]
+  stopsList?: IntermediateStop[]
+}
+
+export interface ElevationSummary {
+  profile: number[] // sampled heights in meters (for mini sparkline)
+  ascentMeters: number
+  descentMeters: number
+  maxGradePct: number
+  hilliness: 'flat' | 'moderate' | 'steep'
 }
 
 export interface TripCandidate {
@@ -65,6 +97,7 @@ export interface TripCandidate {
   distanceMeters?: number
   freeFlowMs?: number
   trafficFactor?: number
+  trafficDelayMin?: number
   historicalKmh?: number
   path: [number, number][]
   legs?: JourneyLeg[]
@@ -74,6 +107,11 @@ export interface TripCandidate {
   wait?: number
   detail: string
   demandRank?: number | null
+  crowdingScore?: number // 0..100 (higher = more crowded)
+  energyScore?: number // 0..100 (higher = easier / less tiring)
+  timeEnergyScore?: number // 0..100 composite (higher = better overall)
+  elevation?: ElevationSummary
+  routeTag?: string // e.g. 'flattest' | 'rail-hybrid' | 'direct'
 }
 
 export interface RouteRequestPayload {
@@ -84,6 +122,8 @@ export interface RouteRequestPayload {
   lo?: number
   hi?: number | null
   modes?: TravelMode[]
+  transitModes?: TransitSubMode[]
+  hillPreference?: HillPreference
   vehicles?: number | null
   walk?: number | null
   lang?: 'tr' | 'en'
@@ -108,6 +148,7 @@ export interface RouteResponsePayload {
   matches: TripCandidate[]
   near: TripCandidate[]
   failed: TravelMode[]
+  roadTrafficFactor?: number
   provider: {
     transit: 'google' | 'here' | 'ibb-gtfs' | 'transitous' | 'backbone' | 'none'
     road: 'google' | 'here' | 'osrm' | 'none'

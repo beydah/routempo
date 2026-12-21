@@ -17,10 +17,12 @@ export async function queryOsrmRoad(
 ): Promise<TripCandidate[]> {
   const base = ENDPOINTS[mode]
   const coords = `${from.lon},${from.lat};${to.lon},${to.lat}`
-  const url = `${base}/${coords}?overview=full&geometries=geojson`
+  // Request up to 3 alternative paths for bike & foot so Open-Meteo can surface the flattest route!
+  const alts = mode === 'car' ? 'false' : '3'
+  const url = `${base}/${coords}?overview=full&geometries=geojson&alternatives=${alts}`
 
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'Routempo/2.0 (https://routempo.beydahsaglam.com)' },
+    headers: { 'User-Agent': 'Routempo/3.0 (https://routempo.beydahsaglam.com)' },
     signal,
     cache: 'no-store',
   })
@@ -34,28 +36,53 @@ export async function queryOsrmRoad(
     }>
   }
 
-  const route = data.routes?.[0]
-  if (!route || !(route.duration && route.duration > 0)) return []
-
-  const durMs = Math.round(route.duration * 1000)
-  const path: [number, number][] = (route.geometry?.coordinates ?? []).map(([lon, lat]) => [
-    lat,
-    lon,
-  ])
-
-  const baseTrip: TripCandidate = {
-    mode,
-    source: 'osrm',
-    estimated: true,
-    depart: start,
-    arrive: start + durMs,
-    distanceMeters: route.distance ? Math.round(route.distance) : undefined,
-    path: path.length >= 2 ? path : [[from.lat, from.lon], [to.lat, to.lon]],
-    detail: mode === 'car' ? 'OSRM + İBB trafik' : mode === 'bike' ? 'Bisiklet' : 'Yürüyüş',
-  }
+  const routes = (data.routes ?? []).filter((r) => r.duration && r.duration > 0)
+  if (!routes.length) return []
 
   if (mode === 'car') {
+    const route = routes[0]
+    const durMs = Math.round(route.duration! * 1000)
+    const path: [number, number][] = (route.geometry?.coordinates ?? []).map(([lon, lat]) => [
+      lat,
+      lon,
+    ])
+    const baseTrip: TripCandidate = {
+      mode: 'car',
+      source: 'osrm',
+      estimated: true,
+      depart: start,
+      arrive: start + durMs,
+      distanceMeters: route.distance ? Math.round(route.distance) : undefined,
+      path: path.length >= 2 ? path : [[from.lat, from.lon], [to.lat, to.lon]],
+      detail: 'Araç',
+    }
     return expandRoadWindow(baseTrip, start, end, 15)
   }
-  return [baseTrip]
+
+  // Return up to 3 alternative cycling or walking routes so hill/elevation optimizer can rank them
+  return routes.slice(0, 3).map((route, idx) => {
+    const durMs = Math.round(route.duration! * 1000)
+    const path: [number, number][] = (route.geometry?.coordinates ?? []).map(([lon, lat]) => [
+      lat,
+      lon,
+    ])
+    return {
+      id: `${mode}-alt-${idx}`,
+      mode,
+      source: 'osrm',
+      estimated: true,
+      depart: start,
+      arrive: start + durMs,
+      distanceMeters: route.distance ? Math.round(route.distance) : undefined,
+      path: path.length >= 2 ? path : [[from.lat, from.lon], [to.lat, to.lon]],
+      detail:
+        mode === 'bike'
+          ? idx === 0
+            ? 'Bisiklet · Ana rota'
+            : `Bisiklet · Alternatif ${idx}`
+          : idx === 0
+            ? 'Yürüyüş · Ana rota'
+            : `Yürüyüş · Alternatif ${idx}`,
+    }
+  })
 }

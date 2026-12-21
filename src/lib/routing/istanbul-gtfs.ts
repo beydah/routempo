@@ -1,15 +1,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { tripPeakDemand } from './demand'
 import { foldTR, haversineMeters } from './backbone'
+import { tripPeakDemand } from './demand'
+import { interpolatedSpeed } from './history'
 import { getLineVisual } from './line-colors'
 import { MINUTE_MS } from './time'
 import type {
+  IntermediateStop,
   JourneyLeg,
   Place,
   TransitStopLeg,
-  TransitVehicleKind,
+  TransitSubMode,
   TripCandidate,
 } from './types'
 
@@ -21,8 +23,8 @@ type CompactPattern = [
   number[], // stopIdxs
   number[], // offsetsMin
   number[], // weekdayDeps
-  number[] | null, // satDeps (null => weekdayDeps)
-  number[] | null, // sunDeps (null => satDeps ?? weekdayDeps)
+  number[] | null, // satDeps
+  number[] | null, // sunDeps
 ]
 
 interface GtfsPayload {
@@ -32,14 +34,29 @@ interface GtfsPayload {
   patterns: CompactPattern[]
 }
 
-const MODE_KINDS: TransitVehicleKind[] = [
+const MODE_KINDS: TransitSubMode[] = [
   'BUS',
   'SUBWAY',
   'RAIL',
   'TRAM',
   'FERRY',
   'FUNICULAR',
+  'METROBUS',
+  'MINIBUS',
 ]
+
+// Modes that share mixed street traffic with cars (subject to road congestion delays)
+const MIXED_TRAFFIC_MODES = new Set<TransitSubMode>(['BUS', 'MINIBUS'])
+
+// Dedicated right-of-way modes (immune to street car traffic!)
+const RAPID_TRANSIT_MODES = new Set<TransitSubMode>([
+  'SUBWAY',
+  'RAIL',
+  'TRAM',
+  'METROBUS',
+  'FERRY',
+  'FUNICULAR',
+])
 
 interface GtfsIndex {
   version: string
@@ -47,11 +64,11 @@ interface GtfsIndex {
   stopFolded: string[]
   routes: CompactRoute[]
   patterns: CompactPattern[]
-  stopPatterns: Map<number, Array<[number, number]>> // stopIdx -> [patternIdx, pos]
-  grid: Map<string, number[]> // spatial 0.005-deg buckets -> stopIdx[]
+  stopPatterns: Map<number, Array<[number, number]>>
+  grid: Map<string, number[]>
 }
 
-const GRID_STEP = 0.005 // ~550m lat x ~420m lon
+const GRID_STEP = 0.005
 
 const globalGtfs = globalThis as unknown as { __routempoGtfs?: GtfsIndex | null }
 
@@ -157,7 +174,6 @@ function nearbyStops(
   return hits.slice(0, maxCount)
 }
 
-/** Search real Istanbul stops directly from the official IBB GTFS stop table. */
 export function searchGtfsStops(query: string, limit = 5): Place[] {
   const idx = loadGtfsIndex()
   if (!idx) return []
@@ -188,7 +204,7 @@ export function searchGtfsStops(query: string, limit = 5): Place[] {
     return {
       name: `${name} Durağı, İstanbul`,
       short: name,
-      subtitle: 'İBB Durak · İstanbul',
+      subtitle: 'Durak · İstanbul',
       lat: latE5 / 1e5,
       lon: lonE5 / 1e5,
       source: 'ibb' as const,
@@ -220,6 +236,17 @@ function istanbulDayInfo(epochMs: number): {
   return { dayType, minuteOfDay, midnightMs }
 }
 
+/** Road congestion multiplier (>= 1.0) at a given timestamp using live factor blended with IBB hourly curve. */
+export function roadCongestionFactor(epochMs: number, liveTrafficFactor?: number): number {
+  const spd = interpolatedSpeed(epochMs)
+  const ibbFactor = Math.min(2.1, Math.max(1.0, 36.0 / Math.max(12, spd.kmh)))
+  if (liveTrafficFactor && Number.isFinite(liveTrafficFactor) && liveTrafficFactor >= 1.0) {
+    // Blend 65% live Google corridor traffic + 35% IBB time-of-day wave so departure window still varies naturally
+    return Number(Math.min(2.3, 0.65 * liveTrafficFactor + 0.35 * ibbFactor).toFixed(2))
+  }
+  return Number(ibbFactor.toFixed(2))
+}
+
 function getPatternDepartures(p: CompactPattern, dayType: 'w' | 's' | 'u'): number[] {
   const w = p[4]
   const s = p[5] ?? w
@@ -228,7 +255,6 @@ function getPatternDepartures(p: CompactPattern, dayType: 'w' | 's' | 'u'): numb
   return chosen.length ? chosen : w.length ? w : s.length ? s : u
 }
 
-/** Binary search for smallest value >= target in a sorted ascending array. */
 function lowerBound(arr: number[], target: number): number {
   let lo = 0
   let hi = arr.length
@@ -251,6 +277,7 @@ interface ParentStep {
   alightPos?: number
   walkMin?: number
   distM?: number
+  trafficDelayMin?: number
 }
 
 interface RawJourney {
@@ -263,6 +290,7 @@ interface RawJourney {
   originStop: number
   destStop: number
   steps: ParentStep[]
+  tag?: string
 }
 
 function runRaptorAt(
@@ -273,16 +301,17 @@ function runRaptorAt(
   dayType: 'w' | 's' | 'u',
   maxRounds: number,
   maxWalkMin: number,
+  allowedModes: Set<TransitSubMode>,
+  busTrafficFactor: number,
+  preferRailFirst = false,
 ): RawJourney[] {
   const MAX_JOURNEY_MIN = 165
   const horizonMin = depMinOfDay + MAX_JOURNEY_MIN
 
-  // Round-indexed best arrival minute per stop & parent backpointer
   const bestByRound: Map<number, number>[] = []
   const parentByRound: Map<number, ParentStep>[] = []
   const overallBest = new Map<number, number>()
 
-  // Round 0: walk from origin to nearby stops
   const r0 = new Map<number, number>()
   const originLookup = new Map<number, { distM: number; walkMin: number }>()
   for (const o of originStops) {
@@ -295,9 +324,7 @@ function runRaptorAt(
   bestByRound.push(r0)
   parentByRound.push(new Map())
 
-  // Collect best direct (round 1) & transfer (round 2/3) journey per unique line combination
   const bestBySig = new Map<string, RawJourney>()
-
   let markedStops = new Set<number>(r0.keys())
 
   for (let round = 1; round <= maxRounds; round++) {
@@ -306,12 +333,18 @@ function runRaptorAt(
     const curParent = new Map<number, ParentStep>()
     const nextMarked = new Set<number>()
 
-    // 1. Gather unique (patternIdx -> earliest marked position in pattern)
     const activePatterns = new Map<number, number>()
     for (const sIdx of markedStops) {
       const list = idx.stopPatterns.get(sIdx)
       if (!list) continue
       for (const [pIdx, pos] of list) {
+        const routeMode = MODE_KINDS[idx.routes[idx.patterns[pIdx][0]][2]] ?? 'BUS'
+        if (!allowedModes.has(routeMode)) continue
+        // In rail-first diversity pass, round 1 & 2 prefer rapid rail/tram/ferry so M2 -> T5 -> 99A / M2 -> M7 -> TM13 surface!
+        if (preferRailFirst && round <= 2 && maxRounds >= 3 && !RAPID_TRANSIT_MODES.has(routeMode)) {
+          continue
+        }
+        if (preferRailFirst && round === 1 && !RAPID_TRANSIT_MODES.has(routeMode)) continue
         const prevPos = activePatterns.get(pIdx)
         if (prevPos === undefined || pos < prevPos) {
           activePatterns.set(pIdx, pos)
@@ -322,9 +355,16 @@ function runRaptorAt(
     const prevRoundBest = bestByRound[round - 1]
     const prevBestAt = (s: number) => prevRoundBest.get(s)
 
-    // 2. Scan every active pattern once
     for (const [pIdx, startPos] of activePatterns) {
       const pat = idx.patterns[pIdx]
+      const route = idx.routes[pat[0]]
+      const routeMode = MODE_KINDS[route[2]] ?? 'BUS'
+      const isMixedRoad = MIXED_TRAFFIC_MODES.has(routeMode)
+      // Surface buses & minibuses suffer ~75% of car congestion ratio above 1.0 (they share lanes & signals)
+      const legTrafficScale = isMixedRoad
+        ? 1 + Math.max(0, busTrafficFactor - 1) * 0.78
+        : 1.0
+
       const stops = pat[2]
       const offsets = pat[3]
       const deps = getPatternDepartures(pat, dayType)
@@ -339,15 +379,16 @@ function runRaptorAt(
         const sIdx = stops[pos]
         const stopOff = offsets[pos]
 
-        // Can we alight at sIdx?
         if (boardedTripDep >= 0 && pos > boardPos) {
-          const arrMin = boardedTripDep + stopOff
+          const baseRideMin = Math.max(1, stopOff - offsets[boardPos])
+          const scaledRideMin = Math.max(1, Math.round(baseRideMin * legTrafficScale))
+          const trafficDelayMin = Math.max(0, scaledRideMin - baseRideMin)
+          const arrMin = boardMin + scaledRideMin
+
           if (arrMin <= horizonMin) {
-            // If this stop is near destination, record candidate directly (even if another line beat it by 1 min!)
             const destHit = destMap.get(sIdx)
             if (destHit && round <= maxRounds) {
               const totalArr = arrMin + destHit.walkMin
-              // Reconstruct chain cleanly
               const chain: ParentStep[] = [
                 {
                   kind: 'ride',
@@ -358,6 +399,7 @@ function runRaptorAt(
                   patternIdx: pIdx,
                   boardPos,
                   alightPos: pos,
+                  trafficDelayMin,
                 },
               ]
               let walkCursorStop = boardStop
@@ -385,14 +427,21 @@ function runRaptorAt(
               const origHit = originLookup.get(walkCursorStop)
               if (validChain && origHit) {
                 totalWalk += origHit.walkMin
-                if (totalWalk <= maxWalkMin) {
+                const rideSteps = chain.filter((c) => c.kind === 'ride')
+                const rideLines = rideSteps.map((c) => idx.routes[idx.patterns[c.patternIdx!][0]][0])
+                const uniqueLines = new Set(rideLines).size === rideLines.length
+                // Avoid silly 1-stop bus-to-bus hops on multi-leg trips (allow 1-stop only for rail/funicular/ferry!)
+                const hasSillyShortBusHop =
+                  rideSteps.length > 1 &&
+                  rideSteps.some((rs) => {
+                    const rm = MODE_KINDS[idx.routes[idx.patterns[rs.patternIdx!][0]][2]] ?? 'BUS'
+                    const stopsRidden = (rs.alightPos ?? 0) - (rs.boardPos ?? 0)
+                    return MIXED_TRAFFIC_MODES.has(rm) && stopsRidden <= 2
+                  })
+
+                if (totalWalk <= maxWalkMin && uniqueLines && !hasSillyShortBusHop) {
                   const firstRide = chain[0]
-                  const sig = chain
-                    .filter((c) => c.kind === 'ride')
-                    .map((c) => idx.routes[idx.patterns[c.patternIdx!][0]][0])
-                    .join('>')
-                  // Keep fastest / shortest-walk alighting stop per unique line combination
-                  const sigKey = `${round}:${sig}`
+                  const sigKey = rideLines.join('>')
                   const candidate: RawJourney = {
                     departMin: Math.max(depMinOfDay, firstRide.departMin - origHit.walkMin),
                     arriveMin: totalArr,
@@ -403,6 +452,7 @@ function runRaptorAt(
                     originStop: walkCursorStop,
                     destStop: sIdx,
                     steps: chain,
+                    tag: preferRailFirst ? 'rail-hybrid' : round === 1 ? 'direct' : undefined,
                   }
                   const prevBest = bestBySig.get(sigKey)
                   if (
@@ -417,7 +467,6 @@ function runRaptorAt(
               }
             }
 
-            // Update stop label for subsequent transfer rounds
             const existing = overallBest.get(sIdx)
             if (existing === undefined || arrMin < existing) {
               overallBest.set(sIdx, arrMin)
@@ -431,16 +480,16 @@ function runRaptorAt(
                 patternIdx: pIdx,
                 boardPos,
                 alightPos: pos,
+                trafficDelayMin,
               })
               nextMarked.add(sIdx)
             }
           }
         }
 
-        // Can we board an earlier trip of this pattern at sIdx?
         const prevArr = prevBestAt(sIdx)
         if (prevArr !== undefined) {
-          const minBoardTime = round === 1 ? prevArr : prevArr + 3 // 3-min transfer buffer
+          const minBoardTime = round === 1 ? prevArr : prevArr + 3
           const neededStart = minBoardTime - stopOff
           const nextDep = lowerBound(deps, neededStart)
           if (nextDep >= 0 && nextDep + stopOff <= depMinOfDay + 75) {
@@ -455,16 +504,21 @@ function runRaptorAt(
       }
     }
 
-    // 3. Relax short walking transfers (<= 360m) for next round, capped to top fastest improved stops
     if (round < maxRounds && nextMarked.size > 0) {
       const candidates = [...nextMarked]
         .map((s) => [s, curBest.get(s) ?? Infinity] as const)
         .sort((a, b) => a[1] - b[1])
-        .slice(0, 320)
+        .slice(0, preferRailFirst ? 260 : 340)
 
       for (const [fromStop, arrMin] of candidates) {
         const [, latE5, lonE5] = idx.stops[fromStop]
-        const near = nearbyStops(idx, latE5 / 1e5, lonE5 / 1e5, 360, 10)
+        const pStep = curParent.get(fromStop)
+        const fromRapid =
+          pStep?.kind === 'ride' &&
+          RAPID_TRANSIT_MODES.has(MODE_KINDS[idx.routes[idx.patterns[pStep.patternIdx!][0]][2]] ?? 'BUS')
+        // Bridge major rail/tram/ferry hubs cleanly (e.g. M2 Haliç <-> T5 Küçükpazar, M2 Taksim <-> F1)
+        const transferRadius = fromRapid ? 620 : 420
+        const near = nearbyStops(idx, latE5 / 1e5, lonE5 / 1e5, transferRadius, 14)
         for (const nb of near) {
           if (nb.stopIdx === fromStop) continue
           const trArr = arrMin + nb.walkMin
@@ -491,14 +545,25 @@ function runRaptorAt(
     bestByRound.push(curBest)
     parentByRound.push(curParent)
     markedStops = nextMarked
-
-    // Early exit: if we already have >= 3 solid direct/1-transfer options on round 2, no need for slow round 3
-    if (round >= 2 && bestBySig.size >= 3) break
   }
 
-  const foundJourneys = [...bestBySig.values()]
-  foundJourneys.sort((a, b) => a.arriveMin - b.arriveMin || a.steps.length - b.steps.length)
-  return foundJourneys.slice(0, 4)
+  // Prune redundant multi-leg trips that start/end with a line already offering a faster direct ride
+  const directBest = new Map<string, number>()
+  for (const [sig, j] of bestBySig) {
+    if (!sig.includes('>')) directBest.set(sig, j.arriveMin)
+  }
+  const found = [...bestBySig.entries()]
+    .filter(([sig, j]) => {
+      if (!sig.includes('>')) return true
+      const parts = sig.split('>')
+      return !parts.some((line) => {
+        const dArr = directBest.get(line)
+        return dArr !== undefined && j.arriveMin >= dArr - 1
+      })
+    })
+    .map(([, j]) => j)
+  found.sort((a, b) => a.arriveMin - b.arriveMin || a.steps.length - b.steps.length)
+  return found.slice(0, 6)
 }
 
 function materializeJourney(
@@ -507,6 +572,7 @@ function materializeJourney(
   midnightMs: number,
   from: { lat: number; lon: number },
   to: { lat: number; lon: number },
+  busTrafficFactor: number,
 ): TripCandidate | null {
   const legs: JourneyLeg[] = []
   const stops: TransitStopLeg[] = []
@@ -519,7 +585,6 @@ function materializeJourney(
   const firstStop = idx.stops[j.originStop]
   const firstStopPt: [number, number] = [firstStop[1] / 1e5, firstStop[2] / 1e5]
 
-  // Access walk leg
   legs.push({
     mode: 'WALK',
     line: 'WALK',
@@ -538,6 +603,8 @@ function materializeJourney(
   allPath.push(firstStopPt)
 
   let walkMinTotal = j.originWalkMin + j.destWalkMin
+  let totalTrafficDelayMin = 0
+  let hasMixedRoadLeg = false
 
   for (const step of j.steps) {
     if (step.kind === 'transfer') {
@@ -569,16 +636,21 @@ function materializeJourney(
     const lineName = route[1]
     const vKind = MODE_KINDS[route[2]] ?? 'BUS'
     const visual = getLineVisual(lineCode, vKind)
+    if (MIXED_TRAFFIC_MODES.has(vKind)) hasMixedRoadLeg = true
+    totalTrafficDelayMin += step.trafficDelayMin ?? 0
 
     const patStops = pat[2]
     const bPos = step.boardPos!
     const aPos = step.alightPos!
     const segPath: [number, number][] = []
+    const stopsList: IntermediateStop[] = []
     for (let k = bPos; k <= aPos; k++) {
       const st = idx.stops[patStops[k]]
-      const pt: [number, number] = [st[1] / 1e5, st[2] / 1e5]
-      segPath.push(pt)
-      allPath.push(pt)
+      const lat = st[1] / 1e5
+      const lon = st[2] / 1e5
+      segPath.push([lat, lon])
+      allPath.push([lat, lon])
+      stopsList.push({ name: st[0], lat, lon })
     }
 
     const fromName = idx.stops[step.fromStop][0]
@@ -603,6 +675,7 @@ function materializeJourney(
       stopCount,
       realTime: false,
       path: segPath,
+      stopsList,
     })
 
     stops.push({
@@ -621,7 +694,6 @@ function materializeJourney(
     })
   }
 
-  // Egress walk leg
   const lastStop = idx.stops[j.destStop]
   const lastStopPt: [number, number] = [lastStop[1] / 1e5, lastStop[2] / 1e5]
   legs.push({
@@ -640,9 +712,14 @@ function materializeJourney(
 
   if (!stops.length) return null
 
+  // Add subtle crowding dwell-time delay on heavily packed buses (>80 IBB rank)
+  const demandRank = tripPeakDemand(stops)
+  const dwellExtraMin = hasMixedRoadLeg && (demandRank ?? 0) >= 80 ? 2 : 0
+  const finalArriveMs = arriveMs + dwellExtraMin * MINUTE_MS
+
   let activeMs = 0
   for (const l of legs) activeMs += l.duration * 1000
-  const wait = Math.max(0, Math.round((arriveMs - departMs - activeMs) / MINUTE_MS))
+  const wait = Math.max(0, Math.round((finalArriveMs - departMs - activeMs) / MINUTE_MS))
 
   return {
     mode: 'transit',
@@ -650,7 +727,9 @@ function materializeJourney(
     estimated: false,
     realTime: false,
     depart: departMs,
-    arrive: arriveMs,
+    arrive: finalArriveMs,
+    trafficFactor: hasMixedRoadLeg ? busTrafficFactor : 1.0,
+    trafficDelayMin: totalTrafficDelayMin + dwellExtraMin,
     path: allPath,
     legs,
     stops,
@@ -658,8 +737,16 @@ function materializeJourney(
     walk: walkMinTotal,
     wait,
     detail: stops.map((s) => s.line).join(' → '),
-    demandRank: tripPeakDemand(stops),
+    demandRank,
+    routeTag: j.tag,
   }
+}
+
+export interface GtfsPlanOptions {
+  vehicles?: number
+  walk?: number
+  transitModes?: TransitSubMode[]
+  liveTrafficFactor?: number
 }
 
 export function planIstanbulGtfs(
@@ -667,32 +754,37 @@ export function planIstanbulGtfs(
   to: { lat: number; lon: number },
   start: number,
   end: number,
-  { vehicles = Infinity, walk = Infinity }: { vehicles?: number; walk?: number } = {},
+  { vehicles = Infinity, walk = Infinity, transitModes, liveTrafficFactor }: GtfsPlanOptions = {},
 ): TripCandidate[] {
   const idx = loadGtfsIndex()
   if (!idx) return []
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return []
   if (haversineMeters(from, to) < 300) return []
 
-  const maxWalkMin = Number.isFinite(walk) ? walk : 35
-  const searchRadius = Math.min(1100, Math.max(650, maxWalkMin * 65))
+  const allowedModes = new Set<TransitSubMode>(
+    transitModes?.length ? transitModes : MODE_KINDS,
+  )
+  const hasRapidAllowed = [...allowedModes].some((m) => RAPID_TRANSIT_MODES.has(m))
 
-  let originStops = nearbyStops(idx, from.lat, from.lon, searchRadius, 28)
+  const maxWalkMin = Number.isFinite(walk) ? walk : 35
+  const searchRadius = Math.min(1150, Math.max(700, maxWalkMin * 65))
+
+  let originStops = nearbyStops(idx, from.lat, from.lon, searchRadius, 32)
   if (originStops.length < 4) {
-    originStops = nearbyStops(idx, from.lat, from.lon, 1800, 20)
+    originStops = nearbyStops(idx, from.lat, from.lon, 1800, 22)
   }
-  let destStops = nearbyStops(idx, to.lat, to.lon, searchRadius, 28)
+  let destStops = nearbyStops(idx, to.lat, to.lon, searchRadius, 32)
   if (destStops.length < 4) {
-    destStops = nearbyStops(idx, to.lat, to.lon, 1800, 20)
+    destStops = nearbyStops(idx, to.lat, to.lon, 1800, 22)
   }
   if (!originStops.length || !destStops.length) return []
 
   const destMap = new Map<number, { distM: number; walkMin: number }>()
   for (const d of destStops) destMap.set(d.stopIdx, { distM: d.distM, walkMin: d.walkMin })
 
-  const maxRounds = Number.isFinite(vehicles) ? Math.min(3, Math.max(1, vehicles)) : 2
+  // Allow up to 3 vehicles by default so rich multimodal routes like M2 -> T5 -> 99A surface!
+  const maxRounds = Number.isFinite(vehicles) ? Math.min(3, Math.max(1, vehicles)) : 3
 
-  // Sample departure slots evenly across [start, end] (up to 6 slots for fast <120ms total execution)
   const spanMin = Math.max(0, Math.round((end - start) / MINUTE_MS))
   const slotCount = spanMin <= 15 ? 1 : spanMin <= 60 ? 4 : 6
   const departSlots: number[] = []
@@ -707,9 +799,13 @@ export function planIstanbulGtfs(
   }
 
   const results: TripCandidate[] = []
-  for (const depMs of departSlots) {
+  for (let si = 0; si < departSlots.length; si++) {
+    const depMs = departSlots[si]
     const info = istanbulDayInfo(depMs)
-    const rawJourneys = runRaptorAt(
+    const tf = roadCongestionFactor(depMs, liveTrafficFactor)
+
+    // Pass 1: Full multi-modal RAPTOR across all allowed modes (direct + 1-2 transfers)
+    const rawPrimary = runRaptorAt(
       idx,
       originStops,
       destMap,
@@ -717,9 +813,30 @@ export function planIstanbulGtfs(
       info.dayType,
       maxRounds,
       maxWalkMin,
+      allowedModes,
+      tf,
+      false,
     )
-    for (const rj of rawJourneys) {
-      const trip = materializeJourney(idx, rj, info.midnightMs, from, to)
+
+    // Pass 2 (first & middle slots): Rail-First Diversity Pass to surface M2 -> T5 -> 99A / M7 hybrid routes!
+    const rawRail =
+      hasRapidAllowed && maxRounds >= 2 && (si === 0 || si === Math.floor(departSlots.length / 2))
+        ? runRaptorAt(
+            idx,
+            originStops,
+            destMap,
+            info.minuteOfDay,
+            info.dayType,
+            maxRounds,
+            maxWalkMin,
+            allowedModes,
+            tf,
+            true,
+          )
+        : []
+
+    for (const rj of [...rawPrimary, ...rawRail]) {
+      const trip = materializeJourney(idx, rj, info.midnightMs, from, to, tf)
       if (!trip) continue
       if (trip.depart < start || trip.depart > end) continue
       if ((trip.stops?.length ?? 0) > vehicles) continue

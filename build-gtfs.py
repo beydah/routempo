@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Compile official IBB Open Data GTFS feeds (IETT buses/Metrobus + Metro Istanbul +
-TCDD Marmaray + Sehir Hatlari/Turyol/Dentur/IDO ferries) into a compact gzipped
-pattern index at src/lib/routing/data/istanbul-gtfs.json.gz.
+Compile official IBB Open Data GTFS feeds (IETT buses + Metrobus + Metro Istanbul +
+TCDD Marmaray + Sehir Hatlari/Turyol/Dentur/IDO ferries + Teleferik + Minibus/Dolmus)
+into a compact gzipped pattern index at src/lib/routing/data/istanbul-gtfs.json.gz.
 
 Data sources (IBB Open Data License — https://data.ibb.gov.tr/license):
 - https://data.ibb.gov.tr/dataset/iett-gtfs-verisi
@@ -18,7 +18,6 @@ import json
 import math
 import os
 import statistics
-import sys
 import urllib.request
 import zipfile
 
@@ -32,7 +31,11 @@ MODE_SUBWAY = 1
 MODE_RAIL = 2
 MODE_TRAM = 3
 MODE_FERRY = 4
-MODE_FUNICULAR = 5
+MODE_FUNICULAR = 5  # Includes F1/F2/F3 funiculars & TF1/TF2 cable cars (Teleferik)
+MODE_METROBUS = 6   # Dedicated BRT corridor (34, 34A, 34AS, 34BZ, 34C, 34G, 34T, 34Z)
+MODE_MINIBUS = 7    # Istanbul Minibus (agency 37) & Taksi Dolmus (agency 19)
+
+METROBUS_CODES = {"34", "34A", "34AS", "34BZ", "34C", "34G", "34T", "34Z"}
 
 TR_LOWER_MAP = str.maketrans({"I": "ı", "İ": "i", "Ç": "ç", "Ğ": "ğ", "Ö": "ö", "Ş": "ş", "Ü": "ü"})
 TR_UPPER_MAP = str.maketrans({"i": "İ", "ı": "I", "ç": "Ç", "ğ": "Ğ", "ö": "Ö", "ş": "Ş", "ü": "Ü"})
@@ -44,8 +47,7 @@ def fix_mojibake(text: str) -> str:
     s = text.strip()
     if any(tok in s for tok in ("Ã", "Ä", "Å")):
         try:
-            fixed = s.encode("latin-1").decode("utf-8")
-            s = fixed
+            s = s.encode("latin-1").decode("utf-8")
         except Exception:
             pass
     return " ".join(s.split())
@@ -55,8 +57,10 @@ def tr_title(text: str) -> str:
     s = fix_mojibake(text)
     if not s:
         return ""
-    # Preserve short codes like M2, İETT, AVM, İTÜ, TCDD, OSB, İSKİ, İBB, GOP
-    keep_upper = {"İETT", "IETT", "AVM", "İTÜ", "YTÜ", "İBB", "OSB", "TCDD", "İDO", "IDO", "İH", "ŞH", "GOP", "İMÇ", "SGK", "MH", "CD", "SK", "BLV"}
+    keep_upper = {
+        "İETT", "IETT", "AVM", "İTÜ", "YTÜ", "İBB", "OSB", "TCDD", "İDO", "IDO",
+        "İH", "ŞH", "GOP", "İMÇ", "SGK", "MH", "CD", "SK", "BLV",
+    }
     words = []
     for raw in s.split(" "):
         if not raw:
@@ -88,7 +92,6 @@ def parse_coord(raw: str, is_lat: bool) -> float | None:
             return v
     except ValueError:
         pass
-    # Handle IETT Turkish thousands-grouped decimals like "410.191.700.005.564" -> 41.01917...
     digits = "".join(ch for ch in s if ch.isdigit())
     if len(digits) >= 5:
         v = float(digits[:2] + "." + digits[2:])
@@ -121,7 +124,11 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def gtfs_route_type_to_mode(rt: str, agency_id: str, short_name: str) -> int:
-    sn = short_name.upper()
+    sn = short_name.upper().strip()
+    if agency_id in ("37", "19"):
+        return MODE_MINIBUS
+    if sn in METROBUS_CODES:
+        return MODE_METROBUS
     if agency_id == "4" or "MARMARAY" in sn:
         return MODE_RAIL
     if rt == "0":
@@ -134,12 +141,12 @@ def gtfs_route_type_to_mode(rt: str, agency_id: str, short_name: str) -> int:
         return MODE_FERRY
     if rt in ("6", "7"):
         return MODE_FUNICULAR
+    if sn.startswith("TF") or (sn.startswith("F") and len(sn) <= 3 and any(c.isdigit() for c in sn)):
+        return MODE_FUNICULAR
     if sn.startswith("M") and len(sn) <= 4 and any(c.isdigit() for c in sn):
         return MODE_SUBWAY
     if sn.startswith("T") and len(sn) <= 3 and any(c.isdigit() for c in sn):
         return MODE_TRAM
-    if sn.startswith("F") and len(sn) <= 3 and any(c.isdigit() for c in sn):
-        return MODE_FUNICULAR
     return MODE_BUS
 
 
@@ -157,7 +164,7 @@ def ensure_downloads(cache_dir: str) -> None:
             continue
         req = urllib.request.Request(
             f"https://data.ibb.gov.tr/api/3/action/package_show?id={pkg_id}",
-            headers={"User-Agent": "Routempo/2.0"},
+            headers={"User-Agent": "Routempo/3.0"},
         )
         with urllib.request.urlopen(req, timeout=25) as r:
             pkg = json.loads(r.read().decode("utf-8"))["result"]
@@ -170,7 +177,7 @@ def ensure_downloads(cache_dir: str) -> None:
                 dst = os.path.join(out_dir, fname)
                 if not os.path.exists(dst) or os.path.getsize(dst) == 0:
                     print(f"Downloading {pkg_id}/{fname} ...", flush=True)
-                    rq = urllib.request.Request(url, headers={"User-Agent": "Routempo/2.0"})
+                    rq = urllib.request.Request(url, headers={"User-Agent": "Routempo/3.0"})
                     with urllib.request.urlopen(rq, timeout=120) as resp, open(dst, "wb") as f:
                         while True:
                             ch = resp.read(1 << 18)
@@ -179,7 +186,11 @@ def ensure_downloads(cache_dir: str) -> None:
                             f.write(ch)
 
 
-def interpolate_offsets(stop_coords: list[tuple[float, float]], timed: list[float | None], default_speed_m_per_min: float) -> list[int]:
+def interpolate_offsets(
+    stop_coords: list[tuple[float, float]],
+    timed: list[float | None],
+    default_speed_m_per_min: float,
+) -> list[int]:
     n = len(stop_coords)
     if n == 0:
         return []
@@ -188,19 +199,12 @@ def interpolate_offsets(stop_coords: list[tuple[float, float]], timed: list[floa
         d = haversine_m(stop_coords[i - 1][0], stop_coords[i - 1][1], stop_coords[i][0], stop_coords[i][1])
         cum_dist[i] = cum_dist[i - 1] + max(40.0, d)
 
-    # Known anchor points (index, minute_value)
     anchors = [(i, t) for i, t in enumerate(timed) if t is not None]
-    if not anchors:
-        return [int(round(d / default_speed_m_per_min)) for d in cum_dist]
-
-    base_t = anchors[0][1]
-    if len(anchors) == 1:
-        # Estimate using physical speed when only stop 0 has a timestamp
+    if len(anchors) <= 1:
         return [max(0, int(round(d / default_speed_m_per_min))) for d in cum_dist]
 
-    # Interpolate between consecutive anchors by cumulative stop distance
+    base_t = anchors[0][1]
     out = [0.0] * n
-    # Before first anchor
     first_i, first_t = anchors[0]
     for i in range(first_i):
         out[i] = max(0.0, (first_t - base_t) - (cum_dist[first_i] - cum_dist[i]) / default_speed_m_per_min)
@@ -220,7 +224,6 @@ def interpolate_offsets(stop_coords: list[tuple[float, float]], timed: list[floa
     for i in range(last_i + 1, n):
         out[i] = (last_t - base_t) + (cum_dist[i] - cum_dist[last_i]) / default_speed_m_per_min
 
-    # Sanity-clamp absurd durations (e.g. wrap-around artifacts)
     total_km = cum_dist[-1] / 1000.0
     if out[-1] > max(210.0, total_km * 12.0):
         scale = (total_km / (default_speed_m_per_min * 60.0 / 1000.0)) * 60.0 / max(1.0, out[-1])
@@ -236,7 +239,6 @@ def interpolate_offsets(stop_coords: list[tuple[float, float]], timed: list[floa
 def build() -> None:
     ensure_downloads(DEFAULT_CACHE)
 
-    # Global registries
     stops_list: list[list] = []  # [name, latE5, lonE5]
     stop_key_to_idx: dict[tuple[str, int, int], int] = {}
 
@@ -244,7 +246,6 @@ def build() -> None:
         lat_e5 = int(round(lat * 1e5))
         lon_e5 = int(round(lon * 1e5))
         clean = tr_title(name) or "Durak"
-        # Merge identical stop name within ~15m
         key = (clean, lat_e5 // 15, lon_e5 // 15)
         idx = stop_key_to_idx.get(key)
         if idx is None:
@@ -268,7 +269,6 @@ def build() -> None:
             route_key_to_idx[key] = idx
         return idx
 
-    # Pattern accumulator: (route_idx, tuple(stop_idxs)) -> {headsign, durations_list, w:set, s:set, u:set, sample_offsets}
     patterns_acc: dict[tuple[int, tuple[int, ...]], dict] = {}
 
     def add_trip_to_pattern(
@@ -281,7 +281,6 @@ def build() -> None:
     ) -> None:
         if len(stop_idxs) < 2 or not dep_minutes:
             return
-        # Deduplicate consecutive identical stops
         clean_stops = [stop_idxs[0]]
         clean_offsets = [offsets[0]]
         for s_i, off in zip(stop_idxs[1:], offsets[1:]):
@@ -314,9 +313,7 @@ def build() -> None:
                 if has_u:
                     rec["u"].add(dm)
 
-    # =========================================================================
-    # 1. INGEST IETT GTFS (ALL ~800+ BUSES & METROBUS, 15,390 STOPS)
-    # =========================================================================
+    # 1. IETT GTFS (ALL ~800+ BUSES & METROBUS)
     iett_dir = os.path.join(DEFAULT_CACHE, "iett-gtfs-verisi")
     print("Parsing IETT GTFS ...", flush=True)
 
@@ -346,7 +343,8 @@ def build() -> None:
             ln = fix_mojibake(r.get("route_long_name", "")).strip()
             if not sn:
                 continue
-            ridx = register_route(sn, ln, MODE_BUS)
+            mode_int = MODE_METROBUS if sn.upper() in METROBUS_CODES else MODE_BUS
+            ridx = register_route(sn, ln, mode_int)
             iett_routes[r["route_id"].strip()] = ridx
 
     iett_trips: dict[str, tuple[int, tuple[bool, bool, bool], str]] = {}
@@ -358,7 +356,6 @@ def build() -> None:
             flags = iett_cal.get(r["service_id"].strip(), (True, True, True))
             iett_trips[r["trip_id"].strip()] = (ridx, flags, r.get("trip_headsign", ""))
 
-    # Stream stop_times.zip grouped sequentially by trip_id (fast O(N) streaming!)
     cur_tid = None
     cur_rows: list[tuple[int, str, float | None]] = []
     iett_trips_loaded = 0
@@ -387,13 +384,12 @@ def build() -> None:
         first_t = next((t for t in timed if t is not None), None)
         if first_t is None:
             return
-        # Metrobus averages ~34 km/h (566 m/min), city bus ~18 km/h (300 m/min)
-        code = routes_list[ridx][0]
-        speed = 540.0 if code.startswith("34") else 300.0
+        mode_int = routes_list[ridx][2]
+        speed = 540.0 if mode_int == MODE_METROBUS else 285.0
         offsets = interpolate_offsets(coords, timed, speed)
         dep_min = int(round(first_t))
         if dep_min >= 1440:
-            dep_min -= 1440  # Normalize post-midnight 24:xx -> 00:xx
+            dep_min -= 1440
         add_trip_to_pattern(ridx, headsign, stop_idxs, offsets, [dep_min], flags)
         iett_trips_loaded += 1
 
@@ -421,16 +417,13 @@ def build() -> None:
                 cur_rows.append((seq, parts[idx_sid], tm))
             flush_iett_trip(cur_tid, cur_rows)
 
-    print(f"  IETT trips processed: {iett_trips_loaded}, patterns so far: {len(patterns_acc)}", flush=True)
+    print(f"  IETT trips processed: {iett_trips_loaded}, patterns: {len(patterns_acc)}", flush=True)
 
-    # =========================================================================
-    # 2. INGEST PUBLIC TRANSPORT GTFS (METRO ISTANBUL, MARMARAY, FERRIES)
-    # =========================================================================
+    # 2. PUBLIC TRANSPORT GTFS (METRO, MARMARAY, FERRIES, TELEFERIK, MINIBUS & DOLMUS!)
     pt_dir = os.path.join(DEFAULT_CACHE, "public-transport-gtfs-data")
-    print("Parsing Public Transport GTFS (Metro, Marmaray, Ferries) ...", flush=True)
+    print("Parsing Public Transport GTFS (Metro, Marmaray, Ferries, Teleferik, Minibus) ...", flush=True)
 
-    # Keep authoritative scheduled rail/tram/funicular/ferry agencies (skip unscheduled minibuses 37 & dolmus 19)
-    KEEP_AGENCIES = {"4", "6", "11", "20", "33", "48"}
+    KEEP_AGENCIES = {"4", "6", "11", "19", "20", "33", "37", "48"}
 
     pt_cal: dict[str, tuple[bool, bool, bool]] = {}
     with open(os.path.join(pt_dir, "calendar.csv"), encoding="cp1254", errors="replace") as f:
@@ -461,10 +454,12 @@ def build() -> None:
             ln = (r.get("route_long_name") or "").strip()
             if not sn:
                 continue
-            # Normalize Marmaray1 -> Marmaray
             if ag == "4" and sn.lower().startswith("marmaray"):
                 sn = "Marmaray"
             mode_int = gtfs_route_type_to_mode((r.get("route_type") or "").strip(), ag, sn)
+            # Tag minibus/dolmus cleanly if generic code
+            if mode_int == MODE_MINIBUS and not sn.upper().startswith(("MNB", "D-", "BL", "C-", "A-")):
+                sn = f"Mnb {sn}"[:14]
             ridx = register_route(sn, ln, mode_int)
             pt_routes[r["route_id"].strip()] = (ridx, mode_int)
 
@@ -521,7 +516,7 @@ def build() -> None:
             timed.append(tm)
         if len(stop_idxs) < 2:
             continue
-        speed = 650.0 if mode_int in (MODE_SUBWAY, MODE_RAIL) else 350.0
+        speed = 650.0 if mode_int in (MODE_SUBWAY, MODE_RAIL) else 290.0 if mode_int == MODE_MINIBUS else 350.0
         offsets = interpolate_offsets(coords, timed, speed)
 
         deps: list[int] = []
@@ -535,17 +530,26 @@ def build() -> None:
             first_t = next((t for t in timed if t is not None), None)
             if first_t is not None:
                 deps.append(int(round(first_t)) % 1440)
+            elif mode_int == MODE_MINIBUS:
+                # Minibuses run continuously ~every 8 min 06:00-23:00
+                deps = list(range(360, 1381, 8))
 
         if deps:
             add_trip_to_pattern(ridx, headsign, stop_idxs, offsets, deps, flags)
             pt_trips_loaded += 1
 
-    print(f"  Metro/Marmaray/Ferry trips processed: {pt_trips_loaded}", flush=True)
+    print(f"  PT trips processed (Metro/Marmaray/Ferry/Teleferik/Minibus): {pt_trips_loaded}", flush=True)
 
-    # =========================================================================
-    # 3. SUPPLEMENTAL MODERN LINES (M11 Istanbul Airport Metro & T5 Halic Tram)
-    # =========================================================================
-    def add_supplemental(code: str, long_name: str, mode_int: int, stations: list[tuple[str, float, float, int]], hw: int, start_m: int, end_m: int):
+    # 3. SUPPLEMENTAL MODERN LINES (M11 Istanbul Airport Metro & T5 Eminonu-Alibeykoy Tram)
+    def add_supplemental(
+        code: str,
+        long_name: str,
+        mode_int: int,
+        stations: list[tuple[str, float, float, int]],
+        hw: int,
+        start_m: int,
+        end_m: int,
+    ):
         ridx = register_route(code, long_name, mode_int)
         sidxs = [register_stop(nm, lat, lon) for nm, lat, lon, _ in stations]
         offs = [off for _, _, _, off in stations]
@@ -593,14 +597,12 @@ def build() -> None:
             ("Alibeyköy Metro", 41.0772, 28.9461, 35),
             ("Alibeyköy Cep Otogarı", 41.0879, 28.9445, 39),
         ],
-        hw=9,
+        hw=8,
         start_m=360,
         end_m=1425,
     )
 
-    # =========================================================================
     # 4. PRUNE UNUSED STOPS, FINALIZE PATTERNS, WRITE COMPACT GZIPPED JSON
-    # =========================================================================
     used_stop_old_idxs = sorted({s for (_, stops_tup) in patterns_acc for s in stops_tup})
     old_to_new_stop = {old: new for new, old in enumerate(used_stop_old_idxs)}
     final_stops = [stops_list[old] for old in used_stop_old_idxs]
@@ -609,6 +611,8 @@ def build() -> None:
     old_to_new_route = {old: new for new, old in enumerate(used_route_old_idxs)}
     final_routes = [routes_list[old] for old in used_route_old_idxs]
 
+    mode_counts = collections.Counter(r[2] for r in final_routes)
+
     final_patterns = []
     for (ridx, stops_tup), rec in patterns_acc.items():
         w = sorted(rec["w"])
@@ -616,7 +620,6 @@ def build() -> None:
         u = sorted(rec["u"])
         if not (w or s or u):
             continue
-        # Median offset per stop position
         samples = rec["offsets_samples"]
         n_st = len(stops_tup)
         med_offsets = [int(round(statistics.median(sp[i] for sp in samples))) for i in range(n_st)]
@@ -626,7 +629,6 @@ def build() -> None:
         if med_offsets[-1] < 1:
             med_offsets[-1] = max(2, n_st)
 
-        # Compact day arrays: null means fallback to weekday (or Saturday)
         sat_val = None if s == w else s
         sun_val = None if u == s else u
 
@@ -640,11 +642,10 @@ def build() -> None:
             sun_val,
         ])
 
-    # Sort patterns by route index then number of departures descending
     final_patterns.sort(key=lambda p: (p[0], -len(p[4])))
 
     payload = {
-        "version": "ibb-gtfs-2026-04",
+        "version": "ibb-gtfs-2026-04-full",
         "stops": final_stops,
         "routes": final_routes,
         "patterns": final_patterns,
@@ -659,7 +660,7 @@ def build() -> None:
     print(
         f"DONE -> {OUT_PATH}\n"
         f"  Stops:    {len(final_stops):,}\n"
-        f"  Routes:   {len(final_routes):,}\n"
+        f"  Routes:   {len(final_routes):,} (by mode: {dict(mode_counts)})\n"
         f"  Patterns: {len(final_patterns):,}\n"
         f"  Raw JSON: {len(raw_bytes) / 1e6:.2f} MB\n"
         f"  Gzipped:  {gz_size / 1e6:.2f} MB",

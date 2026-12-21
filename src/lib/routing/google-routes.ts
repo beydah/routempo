@@ -1,11 +1,12 @@
-import { getLineVisual } from './line-colors'
 import { tripPeakDemand } from './demand'
+import { getLineVisual } from './line-colors'
 import { consumeGoogleBudget, getGoogleApiKey } from './quota'
 import { MINUTE_MS } from './time'
 import type {
   JourneyLeg,
   Place,
   TransitStopLeg,
+  TransitSubMode,
   TransitVehicleKind,
   TravelMode,
   TripCandidate,
@@ -14,7 +15,6 @@ import type {
 const ROUTES_URL = 'https://routes.googleapis.com/directions/v2:computeRoutes'
 const PLACES_URL = 'https://places.googleapis.com/v1/places:searchText'
 
-// Minimal Essentials field masks — keeps Google API calls in the lowest-cost 10k free/mo tier
 const TRANSIT_FIELD_MASK = [
   'routes.duration',
   'routes.staticDuration',
@@ -38,7 +38,6 @@ const ROAD_FIELD_MASK = [
 
 const PLACES_FIELD_MASK = 'places.displayName,places.formattedAddress,places.location'
 
-/** Decode standard Google encoded polyline (precision 1e5). */
 export function decodeGooglePolyline(encoded: string | undefined): [number, number][] {
   if (!encoded) return []
   const points: [number, number][] = []
@@ -101,6 +100,18 @@ function mapVehicleKind(type: string | undefined): TransitVehicleKind {
   }
 }
 
+function mapToGoogleAllowedModes(modes?: TransitSubMode[]): string[] | undefined {
+  if (!modes?.length) return undefined
+  const out = new Set<string>()
+  for (const m of modes) {
+    if (m === 'BUS' || m === 'METROBUS' || m === 'MINIBUS') out.add('BUS')
+    if (m === 'SUBWAY') out.add('SUBWAY')
+    if (m === 'RAIL') out.add('TRAIN')
+    if (m === 'TRAM' || m === 'FUNICULAR') out.add('LIGHT_RAIL')
+  }
+  return out.size ? [...out] : undefined
+}
+
 export interface GoogleRouteObject {
   duration?: string
   staticDuration?: string
@@ -116,8 +127,14 @@ export interface GoogleRouteObject {
       polyline?: { encodedPolyline?: string }
       transitDetails?: {
         stopDetails?: {
-          departureStop?: { name?: string; location?: { latLng?: { latitude?: number; longitude?: number } } }
-          arrivalStop?: { name?: string; location?: { latLng?: { latitude?: number; longitude?: number } } }
+          departureStop?: {
+            name?: string
+            location?: { latLng?: { latitude?: number; longitude?: number } }
+          }
+          arrivalStop?: {
+            name?: string
+            location?: { latLng?: { latitude?: number; longitude?: number } }
+          }
           departureTime?: string
           arrivalTime?: string
         }
@@ -135,7 +152,6 @@ export interface GoogleRouteObject {
   }>
 }
 
-/** Pure parser for Google Routes API v2 route objects (exported for unit tests). */
 export function parseGoogleRoute(
   route: GoogleRouteObject,
   mode: TravelMode,
@@ -156,7 +172,9 @@ export function parseGoogleRoute(
     const depart = requestedDepartMs
     const arrive = depart + totalSec * 1000
     const trafficFactor =
-      mode === 'car' && staticSec > 0 ? Number((totalSec / staticSec).toFixed(2)) : undefined
+      mode === 'car' && staticSec > 0 ? Number(Math.max(1, totalSec / staticSec).toFixed(2)) : undefined
+    const trafficDelayMin =
+      mode === 'car' && totalSec > staticSec ? Math.round((totalSec - staticSec) / 60) : 0
     return {
       mode,
       source: 'google',
@@ -166,9 +184,10 @@ export function parseGoogleRoute(
       arrive,
       freeFlowMs: mode === 'car' ? staticSec * 1000 : undefined,
       trafficFactor,
+      trafficDelayMin,
       distanceMeters: route.distanceMeters,
       path: overviewPath.length >= 2 ? overviewPath : fallbackPath,
-      detail: mode === 'car' ? 'Google Traffic' : mode === 'bike' ? 'Bisiklet' : 'Yürüyüş',
+      detail: mode === 'car' ? 'Araç' : mode === 'bike' ? 'Bisiklet' : 'Yürüyüş',
     }
   }
 
@@ -203,6 +222,15 @@ export function parseGoogleRoute(
 
       const fromStop = sd?.departureStop?.name?.trim() || 'Durak'
       const toStop = sd?.arrivalStop?.name?.trim() || 'Durak'
+      const depLoc = sd?.departureStop?.location?.latLng
+      const arrLoc = sd?.arrivalStop?.location?.latLng
+      const stopsList =
+        depLoc?.latitude && depLoc?.longitude && arrLoc?.latitude && arrLoc?.longitude
+          ? [
+              { name: fromStop, lat: depLoc.latitude, lon: depLoc.longitude },
+              { name: toStop, lat: arrLoc.latitude, lon: arrLoc.longitude },
+            ]
+          : undefined
 
       legs.push({
         mode: vKind,
@@ -215,11 +243,18 @@ export function parseGoogleRoute(
         to: toStop,
         start: Number.isFinite(depMs) ? depMs : cursor,
         end: Number.isFinite(arrMs) ? arrMs : cursor + stepSec * 1000,
-        duration: Math.max(60, Math.round(((Number.isFinite(arrMs) ? arrMs : cursor) - (Number.isFinite(depMs) ? depMs : cursor)) / 1000) || stepSec),
+        duration: Math.max(
+          60,
+          Math.round(
+            ((Number.isFinite(arrMs) ? arrMs : cursor) - (Number.isFinite(depMs) ? depMs : cursor)) /
+              1000,
+          ) || stepSec,
+        ),
         distanceMeters: step.distanceMeters,
         stopCount: td.stopCount,
         realTime: true,
         path: stepPath.length >= 2 ? stepPath : undefined,
+        stopsList,
       })
 
       stops.push({
@@ -259,7 +294,6 @@ export function parseGoogleRoute(
     }
   }
 
-  // Fix walking leg labels & initial departure timestamp to match actual transit schedule
   for (let i = 0; i < legs.length; i++) {
     if (legs[i].mode === 'WALK' || legs[i].mode === 'TRANSFER') {
       const nextTransit = legs.slice(i + 1).find((l) => l.mode !== 'WALK' && l.mode !== 'TRANSFER')
@@ -276,15 +310,12 @@ export function parseGoogleRoute(
       : requestedDepartMs
   const actualArrive = Math.max(cursor, actualDepart + totalSec * 1000)
 
-  // Compute total waiting minutes between legs
   let rideAndWalkMs = 0
   for (const l of legs) rideAndWalkMs += l.duration * 1000
   const waitMin = Math.max(0, Math.round((actualArrive - actualDepart - rideAndWalkMs) / MINUTE_MS))
 
   const allPoints: [number, number][] =
-    overviewPath.length >= 2
-      ? overviewPath
-      : legs.flatMap((l) => l.path ?? [])
+    overviewPath.length >= 2 ? overviewPath : legs.flatMap((l) => l.path ?? [])
 
   return {
     mode: 'transit',
@@ -336,19 +367,45 @@ async function callComputeRoutes(
   return Array.isArray(data.routes) ? data.routes : []
 }
 
-function buildSampleTimes(start: number, end: number, maxSlots: number): number[] {
-  const spanMin = Math.max(0, Math.round((end - start) / MINUTE_MS))
-  if (spanMin <= 15 || maxSlots <= 1) return [start]
-  const count = Math.min(maxSlots, spanMin <= 60 ? 2 : 3)
-  const slots: number[] = []
-  for (let i = 0; i < count; i++) {
-    const t =
-      i === count - 1
-        ? end
-        : start + Math.round(((end - start) * i) / (count - 1) / (5 * MINUTE_MS)) * 5 * MINUTE_MS
-    if (!slots.includes(t)) slots.push(t)
+/**
+ * Single frugal TRAFFIC_AWARE DRIVE query returning live corridor traffic multiplier
+ * (used to realistically calibrate both car AND surface bus/minibus congestion delays!).
+ */
+export async function queryGoogleLiveTraffic(
+  from: { lat: number; lon: number },
+  to: { lat: number; lon: number },
+  departMs: number,
+  lang: 'tr' | 'en' = 'tr',
+  signal?: AbortSignal,
+): Promise<{ trafficFactor?: number; carTrip?: TripCandidate; quotaExhausted: boolean }> {
+  try {
+    const safeFuture = Math.max(departMs, Date.now() + 90_000)
+    const routes = await callComputeRoutes(
+      {
+        origin: { location: { latLng: { latitude: from.lat, longitude: from.lon } } },
+        destination: { location: { latLng: { latitude: to.lat, longitude: to.lon } } },
+        travelMode: 'DRIVE',
+        routingPreference: 'TRAFFIC_AWARE',
+        departureTime: new Date(safeFuture).toISOString(),
+        languageCode: lang === 'en' ? 'en-US' : 'tr-TR',
+        units: 'METRIC',
+      },
+      ROAD_FIELD_MASK,
+      signal,
+    )
+    if (!routes[0]) return { quotaExhausted: false }
+    const carTrip = parseGoogleRoute(routes[0], 'car', departMs, from, to) ?? undefined
+    return {
+      trafficFactor: carTrip?.trafficFactor,
+      carTrip,
+      quotaExhausted: false,
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'quota_exhausted') {
+      return { quotaExhausted: true }
+    }
+    return { quotaExhausted: false }
   }
-  return slots
 }
 
 export async function queryGoogleTransit(
@@ -358,26 +415,28 @@ export async function queryGoogleTransit(
   end: number,
   lang: 'tr' | 'en' = 'tr',
   signal?: AbortSignal,
+  transitModes?: TransitSubMode[],
 ): Promise<{ trips: TripCandidate[]; quotaExhausted: boolean }> {
-  const slots = buildSampleTimes(start, end, 3)
+  const slots = end - start <= 20 * MINUTE_MS ? [start] : [start, Math.round((start + end) / 2)]
   const trips: TripCandidate[] = []
   let quotaExhausted = false
+  const allowedTravelModes = mapToGoogleAllowedModes(transitModes)
 
   for (const departMs of slots) {
     try {
-      const routes = await callComputeRoutes(
-        {
-          origin: { location: { latLng: { latitude: from.lat, longitude: from.lon } } },
-          destination: { location: { latLng: { latitude: to.lat, longitude: to.lon } } },
-          travelMode: 'TRANSIT',
-          departureTime: new Date(departMs).toISOString(),
-          computeAlternativeRoutes: true,
-          languageCode: lang === 'en' ? 'en-US' : 'tr-TR',
-          units: 'METRIC',
-        },
-        TRANSIT_FIELD_MASK,
-        signal,
-      )
+      const body: Record<string, unknown> = {
+        origin: { location: { latLng: { latitude: from.lat, longitude: from.lon } } },
+        destination: { location: { latLng: { latitude: to.lat, longitude: to.lon } } },
+        travelMode: 'TRANSIT',
+        departureTime: new Date(departMs).toISOString(),
+        computeAlternativeRoutes: true,
+        languageCode: lang === 'en' ? 'en-US' : 'tr-TR',
+        units: 'METRIC',
+      }
+      if (allowedTravelModes) {
+        body.transitPreferences = { allowedTravelModes }
+      }
+      const routes = await callComputeRoutes(body, TRANSIT_FIELD_MASK, signal)
       for (const r of routes) {
         const parsed = parseGoogleRoute(r, 'transit', departMs, from, to)
         if (parsed) trips.push(parsed)
@@ -404,8 +463,7 @@ export async function queryGoogleRoad(
   signal?: AbortSignal,
 ): Promise<{ trips: TripCandidate[]; quotaExhausted: boolean }> {
   const travelMode = mode === 'car' ? 'DRIVE' : mode === 'bike' ? 'BICYCLE' : 'WALK'
-  // For car, sample up to 2 departure points for real Google traffic prediction; foot/bike only need 1
-  const slots = mode === 'car' ? buildSampleTimes(start, end, 2) : [start]
+  const slots = mode === 'car' && end > start ? [start, end] : [start]
   const trips: TripCandidate[] = []
   let quotaExhausted = false
 
@@ -420,9 +478,7 @@ export async function queryGoogleRoad(
       }
       if (mode === 'car') {
         body.routingPreference = 'TRAFFIC_AWARE'
-        // Google TRAFFIC_AWARE strictly requires departureTime in the future
-        const safeFuture = Math.max(departMs, Date.now() + 90_000)
-        body.departureTime = new Date(safeFuture).toISOString()
+        body.departureTime = new Date(Math.max(departMs, Date.now() + 90_000)).toISOString()
       }
       const routes = await callComputeRoutes(body, ROAD_FIELD_MASK, signal)
       if (routes[0]) {

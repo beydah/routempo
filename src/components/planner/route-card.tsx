@@ -1,17 +1,25 @@
 'use client'
 
-import { ArrowRightLeft, ChevronRight, Clock, Footprints, Gauge } from 'lucide-react'
-import { DemandSignal, TransitPill, VehicleIcon } from './transit-badge'
+import {
+  ArrowRightLeft,
+  ChevronRight,
+  Clock,
+  Footprints,
+  Gauge,
+  ShieldCheck,
+} from 'lucide-react'
+import { ElevationSparkline } from './elevation-sparkline'
+import { CrowdingSignal, EnergyPill, TransitPill, VehicleIcon } from './transit-badge'
+import { COPY, type Lang } from '@/lib/i18n'
 import { durationMs } from '@/lib/routing/engine'
 import { formatDuration, istanbulClock } from '@/lib/routing/time'
 import type { TripCandidate } from '@/lib/routing/types'
-import { COPY, type Lang } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 
 interface RouteCardProps {
   trip: TripCandidate
   selected: boolean
-  highlight?: 'best' | 'fastest' | 'earliest' | null
+  highlight?: 'best' | 'fastest' | 'flattest' | 'calm' | null
   lang: Lang
   onClick: () => void
 }
@@ -23,14 +31,17 @@ export function RouteCard({ trip, selected, highlight, lang, onClick }: RouteCar
   const arriveClock = istanbulClock(trip.arrive)
   const km = trip.distanceMeters ? `${(trip.distanceMeters / 1000).toFixed(1)} km` : null
 
-  const demandLabel =
-    trip.demandRank == null
+  const crowdingLabel =
+    trip.crowdingScore == null
       ? undefined
-      : trip.demandRank >= 75
+      : trip.crowdingScore >= 74
         ? t.demandHigh
-        : trip.demandRank >= 40
+        : trip.crowdingScore >= 44
           ? t.demandMid
           : t.demandLow
+
+  const isTrafficFreeRail =
+    trip.mode === 'transit' && (trip.trafficDelayMin ?? 0) === 0 && (trip.trafficFactor ?? 1) <= 1.02
 
   return (
     <button
@@ -38,13 +49,13 @@ export function RouteCard({ trip, selected, highlight, lang, onClick }: RouteCar
       onClick={onClick}
       aria-pressed={selected}
       className={cn(
-        'w-full text-left rounded-xl border p-3 transition-colors cursor-pointer space-y-2',
+        'w-full text-left rounded-2xl border p-3 transition-colors cursor-pointer space-y-2',
         selected
-          ? 'border-primary bg-primary/[0.04] dark:bg-primary/[0.1] shadow-xs ring-1 ring-primary/30'
+          ? 'border-primary bg-primary/[0.045] dark:bg-primary/[0.11] shadow-xs ring-1 ring-primary/30'
           : 'border-border bg-card hover:border-primary/40 hover:bg-muted/30',
       )}
     >
-      {/* Row 1: Big bold duration + clock range + optional crisp highlight pill */}
+      {/* Row 1: Bold duration + clock range + highlight & Time+Energy score */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2 min-w-0">
           <span className="text-lg font-bold tracking-tight tabular-nums text-foreground">
@@ -65,24 +76,14 @@ export function RouteCard({ trip, selected, highlight, lang, onClick }: RouteCar
                   : 'bg-secondary text-secondary-foreground',
               )}
             >
-              {highlight === 'best'
-                ? t.badges.best
-                : highlight === 'fastest'
-                  ? t.badges.fastest
-                  : t.badges.earliest}
+              {t.badges[highlight]}
             </span>
           )}
-          <span
-            title={trip.realTime ? t.badges.live : t.badges.est}
-            className={cn(
-              'size-2 rounded-full shrink-0',
-              trip.realTime ? 'bg-emerald-500' : 'bg-muted-foreground/35',
-            )}
-          />
+          <EnergyPill score={trip.timeEnergyScore} title={t.energyTitle} />
         </div>
       </div>
 
-      {/* Row 2: Visual line sequence (colored pills for transit, clean mode badge for road) */}
+      {/* Row 2: Visual colored transit chain OR clean active mode badge */}
       <div className="flex flex-wrap items-center gap-1">
         {trip.mode === 'transit' && trip.stops?.length ? (
           trip.stops.map((stop, idx) => (
@@ -106,9 +107,14 @@ export function RouteCard({ trip, selected, highlight, lang, onClick }: RouteCar
         )}
       </div>
 
-      {/* Row 3: Compact icon-only metrics */}
+      {/* Optional compact elevation sparkline for cycling & walking */}
+      {(trip.mode === 'bike' || trip.mode === 'foot') && trip.elevation && (
+        <ElevationSparkline elevation={trip.elevation} lang={lang} compact />
+      )}
+
+      {/* Row 3: Compact icon metrics (walk, transfers, traffic delay/immunity, crowding) */}
       <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] font-medium text-muted-foreground tabular-nums">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           {trip.mode === 'transit' && (
             <>
               <span className="inline-flex items-center gap-1" title={t.walkLabel}>
@@ -125,23 +131,29 @@ export function RouteCard({ trip, selected, highlight, lang, onClick }: RouteCar
                   {trip.wait} dk
                 </span>
               )}
+              {(trip.trafficDelayMin ?? 0) >= 2 ? (
+                <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-semibold">
+                  <Gauge className="size-3" />+{trip.trafficDelayMin} dk {t.trafficDelay}
+                </span>
+              ) : isTrafficFreeRail ? (
+                <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <ShieldCheck className="size-3" />
+                  {t.badges.trafficFree}
+                </span>
+              ) : null}
             </>
           )}
-          {trip.mode === 'car' && trip.trafficFactor && trip.trafficFactor > 1.05 && (
-            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-              <Gauge className="size-3" />
-              ×{trip.trafficFactor.toFixed(2)}
-              {trip.historicalKmh ? ` · ${trip.historicalKmh} km/s` : ''}
-            </span>
-          )}
-          {trip.mode === 'transit' && trip.stops?.[0]?.from && (
-            <span className="truncate max-w-[140px] text-muted-foreground/80">
-              {trip.stops[0].from}
+          {trip.mode === 'car' && (trip.trafficFactor ?? 1) > 1.05 && (
+            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold">
+              <Gauge className="size-3" />×{(trip.trafficFactor ?? 1).toFixed(2)}
+              {(trip.trafficDelayMin ?? 0) > 0 ? ` (+${trip.trafficDelayMin} dk)` : ''}
             </span>
           )}
         </div>
 
-        <DemandSignal rank={trip.demandRank} label={demandLabel} />
+        {trip.mode === 'transit' && (
+          <CrowdingSignal score={trip.crowdingScore} label={crowdingLabel} />
+        )}
       </div>
     </button>
   )
